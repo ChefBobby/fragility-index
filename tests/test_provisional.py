@@ -215,7 +215,7 @@ def test_more_than_20_new_awards_flagged_first_then_newest(conn):
         add_award(conn, f"fresh{i}", amount=50_000_000, signed=today.isoformat())
     for i in range(19):
         add_award(conn, f"older{i:02d}", amount=90_000_000, signed=(today - timedelta(days=4)).isoformat())
-    add_award(conn, "nobid", amount=20_000, signed=(today - timedelta(days=6)).isoformat(), is_noncompetitive=1)
+    add_award(conn, "nobid", amount=300_000, signed=(today - timedelta(days=6)).isoformat(), is_noncompetitive=1)
     add_award(conn, "emergency", amount=20_000, signed=(today - timedelta(days=5)).isoformat(), is_def_emergency=1)
     snap = build_snapshot(conn, "federal_response")
     evidence = build_evidence(conn, snap, diff(snap, None, today))

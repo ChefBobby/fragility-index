@@ -81,13 +81,18 @@ with an old score still counts: scores only change when evidence does.
     normal noise), or a provisional drop is confirmed
 - *Only what's new.* Each call sends just the new items, the previous score, and a
   two-line recent-activity summary written by code.
-- *Pre-filters* (`filters.py`). Contracts must be worth $1M+ unless they are
-  emergency (emergency/disaster funding code, urgency justification or a national
-  interest action), sole-source/no-bid, or awarded to Palantir, Constellis or Amentum
-  (also matched through the parent company). Homeland Security is limited to CISA,
+- *Pre-filters* (`filters.py`). Contracts must be worth $1M+, except: emergency
+  awards (emergency/disaster funding code, urgency justification or a national
+  interest action) and awards to Palantir, Constellis or Amentum (also matched
+  through the parent company) pass at any value; sole-source/no-bid awards pass
+  from $250K (small purchases are routinely not competed). Homeland Security is limited to CISA,
   FEMA, Coast Guard and TSA; CISA is found through the *funding* office, because
   DHS's procurement office signs its contracts. ICS advisories are sent as title,
   sectors, severity and CVE numbers only.
+- *Ranking when more than 20 items are new.* Cyber: most severe first (exploited
+  industrial flaws, then ransomware-linked KEVs, then CVSS 9+ advisories, then other
+  KEVs, then the rest). Federal: emergency, no-bid and watched-recipient awards first,
+  then newest. The total count is always sent.
 - *Prompt caching.* The fixed instructions (~1,100 tokens, all four sector guides)
   are one cached system prompt shared by every meter. Cache tokens are logged, so
   the savings are visible.
@@ -117,7 +122,9 @@ counts how often each flag type fires and how it ends, for tuning the thresholds
 
 **Critical alerts, no AI** (`agents/alerts.py`). Every 15 minutes, fixed rules check for:
 an ICS advisory with severity 9.0+; an explicit national ground stop, or ground stops
-at 10+ airports across 3+ FAA regions; and a new KEV entry from an energy or water
+at 10+ airports across 3+ FAA regions (regions come from a map of ~100 major airports in
+`agents/faa_regions.py`; an unmapped airport counts toward the 10 but not toward the 3
+regions, and is logged so it can be added); and a new KEV entry from an energy or water
 vendor (the list in `config/energy_water_vendors.txt`, which you can edit, plus any
 vendor named in an Energy or Water ICS advisory). Alerts are stored once in the
 `alerts` table, logged as `CRITICAL ALERT`, and flagged for the dashboard. On its first
@@ -145,10 +152,11 @@ credentials, scoring jobs are recorded as skipped and spend nothing.
 
 | Setting | Default | Meaning |
 |---------|---------|---------|
-| `SCORING_MODEL` | `claude-opus-5-5` | e.g. `claude-sonnet-5-5` costs about half |
+| `SCORING_MODEL` | `claude-sonnet-5-5` | e.g. `claude-opus-5-5` costs about twice as much |
 | `SCORING_EFFORT` | `medium` | `low` / `medium` / `high` / `xhigh` / `max` |
 | `SCORING_DAILY_BUDGET_USD` | `3.00` | daily cap on estimated scoring spend |
 | `CONTRACT_MIN_USD` | `1000000` | contracts below this reach the model only if flagged |
+| `CONTRACT_NOBID_MIN_USD` | `250000` | sole-source/no-bid contracts pass from this value |
 | `CONTRACT_WATCHED_RECIPIENTS` | `PALANTIR,CONSTELLIS,AMENTUM` | pass at any value |
 | `FAA_DELAY_BANDS_MIN` | `30,60,120` | delay bands that count as a change |
 | `ENERGY_NATIONAL_BAND_PCT` | `2.5` | national demand band width, in percent |

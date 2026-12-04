@@ -1,8 +1,12 @@
 """Pre-filter rules: what the scoring model gets to see. Shared by collectors and agents.
 
-Contracts reach the model only if they are in scope AND either worth at least
-CONTRACT_MIN_USD or flagged as exceptions (emergency, sole-source/no-bid, or a
-watched recipient). The exceptions waive the dollar minimum only, not the agency scope.
+Contracts reach the model only if they are in scope AND one of:
+  - worth at least CONTRACT_MIN_USD ($1M)
+  - emergency (any value)
+  - awarded to a watched recipient (any value)
+  - sole-source/no-bid and worth at least CONTRACT_NOBID_MIN_USD ($250K): small
+    purchases are routinely not competed, so tiny no-bid awards are mostly noise
+The exceptions waive the dollar minimum only, not the agency scope.
 """
 
 from __future__ import annotations
@@ -24,6 +28,10 @@ DHS_COMPONENTS = {
 
 def contract_min_usd() -> float:
     return get_float_setting("CONTRACT_MIN_USD", 1_000_000)
+
+
+def nobid_min_usd() -> float:
+    return get_float_setting("CONTRACT_NOBID_MIN_USD", 250_000)
 
 
 def watched_recipients() -> list[str]:
@@ -53,7 +61,7 @@ def is_emergency(row: dict[str, Any]) -> bool:
 
 
 def exception_reasons(row: dict[str, Any]) -> list[str]:
-    """Why an award passes regardless of its value (empty if it doesn't)."""
+    """Flags worth knowing about an award (shown to the model and used for ranking)."""
     reasons = []
     if is_emergency(row):
         reasons.append("emergency")
@@ -69,8 +77,12 @@ def contract_passes(row: dict[str, Any]) -> bool:
     if not in_agency_scope(row.get("awarding_agency"), row.get("awarding_sub_agency"),
                            row.get("funding_sub_agency")):
         return False
-    amount = row.get("award_amount")
-    return (amount is not None and amount >= contract_min_usd()) or bool(exception_reasons(row))
+    amount = row.get("award_amount") or 0
+    if amount >= contract_min_usd():
+        return True
+    if is_emergency(row) or is_watched_recipient(row.get("recipient_name"), row.get("recipient_parent_name")):
+        return True  # any value
+    return bool(row.get("is_noncompetitive")) and amount >= nobid_min_usd()
 
 
 def ics_sectors(row: dict[str, Any]) -> list[str]:

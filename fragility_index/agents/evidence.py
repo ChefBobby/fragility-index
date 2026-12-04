@@ -34,7 +34,13 @@ from fragility_index.agents.provisional import (
     split_periods,
 )
 from fragility_index.config import get_float_setting, get_setting
-from fragility_index.filters import contract_min_usd, contract_passes, exception_reasons, ics_sectors
+from fragility_index.filters import (
+    contract_min_usd,
+    contract_passes,
+    exception_reasons,
+    ics_sectors,
+    nobid_min_usd,
+)
 
 MAX_ITEMS = 20  # cap on any list sent to the model
 TEXT_LIMIT = 200  # cap on any free-text field, in characters
@@ -165,10 +171,36 @@ def cyber_snapshot(conn: sqlite3.Connection, today: date) -> Snapshot:
         f"Last 30 days: {ics_30} industrial control system advisories, {critical_30} at severity 9.0+, "
         f"{exploited_ics} with flaws also being actively exploited.",
     ]
+    def severity_rank(item: dict[str, Any]) -> tuple[int, float, int]:
+        """Most severe first, when more than MAX_ITEMS arrive at once. KEV entries have
+        no CVSS score, but every one is already being exploited, so they rank above
+        unexploited advisories of similar severity:
+          0  industrial advisory with a flaw that is actively exploited
+          1  exploited vulnerability linked to ransomware
+          2  industrial advisory, CVSS 9.0+
+          3  any other exploited vulnerability
+          4  industrial advisory, CVSS 7.0-8.9
+          5  the rest
+        Ties: higher CVSS, then newest."""
+        cvss = item.get("severity_cvss") or 0.0
+        try:
+            day = date.fromisoformat(dates.get(item["ref"], "")).toordinal()
+        except ValueError:
+            day = 0
+        if item["ref"].startswith("ics:"):
+            if set(item["cves"]) & kev_ids:
+                tier = 0
+            else:
+                tier = 2 if cvss >= 9 else 4 if cvss >= 7 else 5
+        else:
+            tier = 1 if item.get("ransomware_use") == "Known" else 3
+        return (tier, -cvss, -day)  # minus: higher CVSS and newer sort first
+
     # A newly published industrial-equipment flaw under active attack is an ongoing
     # condition. Only the last 7 days count: one shared flaw often appears in many
     # advisories, which would otherwise block decay for a month.
-    return Snapshot("cyber", "stream", items, summary, ongoing=exploited_ics_7 > 0, item_dates=dates)
+    return Snapshot("cyber", "stream", items, summary, ongoing=exploited_ics_7 > 0, item_dates=dates,
+                    rank=severity_rank)
 
 
 # --- Transportation ------------------------------------------------------------------
@@ -387,8 +419,9 @@ def federal_response_snapshot(conn: sqlite3.Connection, today: date) -> Snapshot
     summary = [
         f"Last 7 days: {count_7} contracts passed the filters (${value_7 / 1e6:,.1f}M lifetime value): "
         f"{emergency_7} emergency, {noncompetitive_7} sole-source/no-bid, {watched_7} to watched recipients.",
-        f"Last 30 days: {len(items)} contracts passed (filters: ${contract_min_usd() / 1e6:g}M+ or an "
-        "exception flag; DHS limited to CISA, FEMA, Coast Guard and TSA).",
+        f"Last 30 days: {len(items)} contracts passed (filters: ${contract_min_usd() / 1e6:g}M+, emergency or "
+        f"watched recipient at any value, no-bid ${nobid_min_usd() / 1e3:g}K+; DHS limited to CISA, FEMA, "
+        "Coast Guard and TSA).",
     ]
     return Snapshot("federal_response", "stream", items, summary, ongoing=emergency_7 > 0, item_dates=dates,
                     rank=_federal_rank)

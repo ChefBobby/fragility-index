@@ -77,7 +77,7 @@ class ScoringSettings:
     @classmethod
     def from_env(cls) -> ScoringSettings:
         return cls(
-            model=get_setting("SCORING_MODEL", "claude-opus-5-5"),
+            model=get_setting("SCORING_MODEL", "claude-sonnet-5-5"),
             effort=get_setting("SCORING_EFFORT", "medium"),
             daily_budget_usd=get_float_setting("SCORING_DAILY_BUDGET_USD", 3.00),
             decay_quiet_hours=get_float_setting("DECAY_QUIET_HOURS", 24.0),

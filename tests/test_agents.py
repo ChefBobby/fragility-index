@@ -284,10 +284,49 @@ def test_contracts_below_minimum_are_dropped(conn):
     assert federal_refs(conn) == {"award:big"}
 
 
-@pytest.mark.parametrize("flags", [{"is_def_emergency": 1}, {"is_detail_emergency": 1}, {"is_noncompetitive": 1}])
-def test_emergency_and_no_bid_awards_pass_at_any_value(conn, flags):
+@pytest.mark.parametrize("flags", [{"is_def_emergency": 1}, {"is_detail_emergency": 1}])
+def test_emergency_awards_pass_at_any_value(conn, flags):
     add_award(conn, "small", amount=10_000, **flags)
     assert federal_refs(conn) == {"award:small"}
+
+
+@pytest.mark.parametrize("amount, passes", [(249_999, False), (250_000, True), (600_000, True)])
+def test_no_bid_awards_pass_from_250k(conn, amount, passes):
+    add_award(conn, "nobid", amount=amount, is_noncompetitive=1)
+    assert federal_refs(conn) == ({"award:nobid"} if passes else set())
+
+
+def test_no_bid_floor_is_configurable(conn, monkeypatch):
+    monkeypatch.setenv("CONTRACT_NOBID_MIN_USD", "100000")
+    add_award(conn, "nobid", amount=150_000, is_noncompetitive=1)
+    assert federal_refs(conn) == {"award:nobid"}
+
+
+def test_small_emergency_no_bid_award_still_passes(conn):
+    add_award(conn, "both", amount=20_000, is_noncompetitive=1, is_detail_emergency=1)
+    item = build_snapshot(conn, "federal_response").items["award:both"]
+    assert item["flags"] == ["emergency", "sole-source/no-bid"]
+
+
+def test_cyber_ranks_by_severity_when_more_than_20_arrive(conn):
+    from fragility_index.agents.evidence import build_evidence, diff
+    for i in range(20):  # plain exploited vulnerabilities (tier 3)
+        add_kev(conn, f"CVE-2099-{i:04d}")
+    add_kev(conn, "CVE-2099-9001", ransomware="Known")                     # tier 1
+    add_kev(conn, "CVE-2099-9002")                                         # exploited...
+    add_ics(conn, "ICSA-99-100-01", cvss=6.5, cves=("CVE-2099-9002",))     # ...industrial flaw: tier 0
+    add_ics(conn, "ICSA-99-101-01", cvss=9.8, cves=("CVE-2099-8000",))     # tier 2
+    add_ics(conn, "ICSA-99-102-01", cvss=5.0, cves=("CVE-2099-8001",))     # tier 5: cut
+    snap = build_snapshot(conn, "cyber")
+    evidence = build_evidence(conn, snap, diff(snap, None, date.today()))
+    refs = [i["ref"] for i in evidence["new_since_last_score"]]
+    assert refs[:3] == ["ics:ICSA-99-100-01", "kev:CVE-2099-9001", "ics:ICSA-99-101-01"]
+    assert "ics:ICSA-99-102-01" not in refs and evidence["new_since_last_score_total"] == 25
+
+
+def test_default_model_is_sonnet_5_5(monkeypatch):
+    monkeypatch.delenv("SCORING_MODEL", raising=False)
+    assert scoring.ScoringSettings.from_env().model == "claude-sonnet-5-5"
 
 
 @pytest.mark.parametrize("recipient, parent", [("PALANTIR USG INC", None), ("SOME LLC", "AMENTUM HOLDINGS"),

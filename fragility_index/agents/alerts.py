@@ -82,6 +82,11 @@ def national_ground_stop(conn: sqlite3.Connection) -> dict[str, Any] | None:
     ]
     airports = sorted({s["airport"] for s in stops if s["airport"]})
     regions = sorted({r for r in map(region_for, airports) if r})
+    # Unmapped airports still count toward the 10, but not toward the 3 regions.
+    unmapped = [a for a in airports if region_for(a) is None and a.upper() not in NATIONAL_AIRPORT_CODES]
+    if unmapped:
+        log.info("Ground stops at airports with no FAA region on file (add to faa_regions.py): %s",
+                 ", ".join(unmapped))
     widespread = len(airports) >= GROUND_STOP_MIN_AIRPORTS and len(regions) >= GROUND_STOP_MIN_REGIONS
     if not explicit and not widespread:
         return None
@@ -91,6 +96,7 @@ def national_ground_stop(conn: sqlite3.Connection) -> dict[str, Any] | None:
         "explicit_national": bool(explicit),
         "airports": airports,
         "regions": regions,
+        "unmapped_airports": unmapped,
     }
 
 
