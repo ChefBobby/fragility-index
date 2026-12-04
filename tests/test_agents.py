@@ -235,7 +235,8 @@ def test_delay_crossing_a_band_is_a_change(conn):
     evidence = client.evidence()
     assert evidence["new_since_last_score"][0]["delay_band"] == "120+ min"
     assert evidence["ended_since_last_score"] == [
-        {"type": "Ground Delay Programs", "airport": "SFO", "delay_band": "60-119 min"}]
+        {"ref": "ended:faa:SFO:ground_delay_programs:60-119_min",
+         "type": "Ground Delay Programs", "airport": "SFO", "delay_band": "60-119 min"}]
 
 
 def test_disruption_ending_is_a_change(conn):

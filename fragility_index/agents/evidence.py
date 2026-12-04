@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -475,7 +476,7 @@ def build_evidence(
         "sector": snapshot.sector,
         "as_of_date": today.isoformat(),
         "first_assessment": changes.first,
-        "recent_activity": snapshot.summary,
+        "recent_activity": activity_lines(snapshot),
         "new_since_last_score": new_items[:MAX_ITEMS],
         "new_since_last_score_total": len(new_items),
         "source_last_updated_utc": freshness(conn, snapshot.sector),
@@ -486,12 +487,31 @@ def build_evidence(
     return evidence
 
 
+def activity_lines(snapshot: Snapshot) -> list[dict[str, str]]:
+    """The two-line summary, each line with a ref so the model can cite it."""
+    return [{"ref": f"activity:{snapshot.sector}:{n}", "text": line}
+            for n, line in enumerate(snapshot.summary, start=1) if line]
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"\s+", "_", text.strip()).lower()
+
+
+def ended_ref(key: str) -> str:
+    """A citable ref for an item that has ended, built from its bookmark key."""
+    parts = key.split("|")
+    if len(parts) == 3:  # FAA: type|airport|delay band
+        kind, airport, band = parts
+        return f"ended:faa:{airport.upper()}:{_slug(kind)}:{_slug(band)}"
+    return f"ended:{_slug(key)}"
+
+
 def _describe_key(key: str) -> dict[str, str]:
     """Turn an ended item's key back into something readable (its event row is gone)."""
     parts = key.split("|")
     if len(parts) == 3:
-        return {"type": parts[0], "airport": parts[1], "delay_band": parts[2]}
-    return {"was": key}
+        return {"ref": ended_ref(key), "type": parts[0], "airport": parts[1], "delay_band": parts[2]}
+    return {"ref": ended_ref(key), "was": key}
 
 
 def evidence_hash(evidence: dict[str, Any]) -> str:

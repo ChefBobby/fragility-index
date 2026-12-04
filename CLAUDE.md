@@ -149,6 +149,9 @@ weight, daily spending cap.
 - The model is told not to compare scores. `check_assessment` flags any text that
   does.
 - Also checked: unknown refs, a driver without refs, a headline over 160 characters.
+- Everything the model can cite has a ref: items (`kev:`, `ics:`, `faa:`, `eia:`,
+  `award:`, `flag:`), ended items (`ended:faa:ATL:ground_stop:active`) and summary
+  lines (`activity:<sector>:1`). `tests/test_evidence_refs.py` enforces it.
 - Claim guardrails in `agents/guardrails.py` (warnings only; any warning sets
   `needs_review`, and the review queue will collect these later):
   - "confirmed" attached to non-primary items: the evidence sections in
@@ -226,13 +229,14 @@ python -m fragility_index.agents.graph                      # print the scoring 
 ## Current status (2026-12-04)
 
 - All 5 collectors, alerts, provisional flags and 4 scorers run every 15 minutes via
-  launchd. Scoring now runs as a LangGraph graph. 271 tests pass, 3 live tests skip.
-- Latest scores: cyber 30 (guarded), transportation 13 (normal), energy 6 (normal),
-  federal_response 12 (normal). Scoring spend about $0.14 so far, in 11 calls.
-- New claim guardrails, run over all 11 saved scores: no warnings.
+  launchd. Scoring now runs as a LangGraph graph. 281 tests pass, 3 live tests skip.
+- Latest scores: cyber 30 (guarded), transportation 12 (normal), energy 6 (normal),
+  federal_response 12 (normal). Scoring spend about $0.16 so far, in 13 calls.
+- New claim guardrails, run over all saved scores: no warnings. Latest transportation
+  rescore (after the citation fix): no warnings at all.
 - Provisional flags so far: 9 operator drops and 4 reported zeros, most revised away.
   No national drops.
-- Latest commit: see `git log`. Engineering notes hold 13 entries.
+- Latest commit: see `git log`. Engineering notes hold 14 entries.
 
 **Next up / open items**
 - Dashboard (meters, change lines, flagged-not-scored, alerts, evidence).

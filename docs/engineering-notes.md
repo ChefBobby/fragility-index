@@ -320,3 +320,35 @@ the new graph as the proof.
 
 *Fix: the commit that adds `agents/graph.py`.*
 
+---
+
+## 2026-12-04 · Evidence the model could read but not cite
+
+**What went wrong.** The first live score from the new scoring graph (transportation,
+score 11) came back with two warnings. One finding, "the ground stop at Atlanta has
+ended", cited a made-up ref, "ATL". Another, "ground stops at 2 airports in the last
+24 hours, within routine levels", cited nothing at all.
+
+**How we found it.** The existing citation check flagged both, and the evidence
+saved with the score showed why. Items that had *ended* and the two-line
+`recent_activity` summary were sent to the model without `ref` ids. The model is
+told to cite only exact refs, so it had nothing proper to point to. The old code
+had the same gap; it showed up now because the Atlanta ground stop cleared.
+
+**The fix.** Everything the model can cite now has a ref:
+- Summary lines are sent as `{"ref": "activity:transportation:1", "text": ...}`.
+- Ended items carry a ref built from their bookmark key, e.g.
+  `ended:faa:ATL:ground_stop_programs:active`.
+
+The prompt is unchanged, so the weather calibration still holds. Bookmark keys are
+unchanged too, so the live meters didn't treat the fix as new evidence. A new test
+builds evidence for all four meters and asserts that every item and summary line has
+a unique ref. The transportation rescore came back with no warnings, and its
+"routine levels" finding now cites `activity:transportation:1` and `:2`.
+
+**Why it matters.** "Evidence over authority" only works if every fact the model
+sees can be traced. If a fact has no id, a correct answer still looks unsupported,
+and the model is pushed toward inventing ids.
+
+*Fix: the commit that adds `tests/test_evidence_refs.py`.*
+

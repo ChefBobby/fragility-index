@@ -60,7 +60,8 @@ START → tagger ─(nothing new)→ decay → END
    untagged, ready for a cheap model later. Labels are not sent to Claude.
 2. **Decay** (code, $0): runs only when nothing changed. Quiet-day decay or stop.
 3. **Context** (code): the new items with baselines, freshness and reference ids
-   (`kev:CVE-…`, `faa:…`), the previous score, and the other meters' current state
+   (`kev:CVE-…`, `faa:…`; ended items and summary lines have refs too, so every
+   fact the model sees can be cited), the previous score, and the other meters' current state
    (collected for the coming cluster watcher, not sent to Claude yet). The memory
    store (RAG) plugs in here later.
 4. **Analyst**: Claude reads the evidence with a fixed scoring guide
