@@ -122,6 +122,21 @@ CREATE TABLE IF NOT EXISTS contract_awards (
 );
 CREATE INDEX IF NOT EXISTS idx_awards_signed ON contract_awards (base_obligation_date);
 CREATE INDEX IF NOT EXISTS idx_awards_agency ON contract_awards (awarding_agency);
+
+-- Energy: EIA hourly electricity demand by grid operator --------------------------
+CREATE TABLE IF NOT EXISTS eia_grid_hourly (
+    period           TEXT NOT NULL,  -- hour in UTC, e.g. 2026-12-04T08
+    respondent       TEXT NOT NULL,  -- grid operator code, e.g. ERCO (Texas)
+    series_type      TEXT NOT NULL,  -- D = actual demand, DF = day-ahead demand forecast
+    respondent_name  TEXT,
+    type_name        TEXT,
+    value            REAL,           -- megawatthours
+    units            TEXT,
+    first_seen_at    TEXT NOT NULL,
+    last_seen_at     TEXT NOT NULL,
+    PRIMARY KEY (period, respondent, series_type)
+);
+CREATE INDEX IF NOT EXISTS idx_eia_period ON eia_grid_hourly (period);
 """
 
 
