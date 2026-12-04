@@ -25,6 +25,7 @@ from fragility_index.collectors.registry import all_jobs, get_collector
 from fragility_index.config import DATA_DIR, LOG_DIR
 from fragility_index.storage.database import (
     connect,
+    fallback_counts,
     finish_run,
     last_completed_run,
     last_run,
@@ -121,14 +122,20 @@ def single_instance(lock_path: Path = LOCK_PATH) -> Iterator[bool]:
 
 def print_status(conn: sqlite3.Connection) -> None:
     now = datetime.now(timezone.utc)
-    print(f"{'JOB':<23} {'EVERY':>6}  {'LAST RUN (UTC)':<20} {'STATUS':<13} {'RECORDS':>7}  NEXT")
+    fallbacks = fallback_counts(conn)  # per sector; only scoring jobs have these
+    print(
+        f"{'JOB':<23} {'EVERY':>6}  {'LAST RUN (UTC)':<20} {'STATUS':<13} "
+        f"{'RECORDS':>7} {'FALLBACKS':>9}  NEXT"
+    )
     for c in all_jobs():
         row = last_run(conn, c.name)
         done = last_completed_run(conn, c.name)
         minutes = int(c.interval.total_seconds() // 60)
         every = f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}m"
+        is_scorer = c.name.startswith("score_")
+        fb = str(fallbacks.get(c.name.removeprefix("score_"), 0)) if is_scorer else "-"
         if row is None:
-            print(f"{c.name:<23} {every:>6}  {'never':<20} {'-':<13} {'-':>7}  due now")
+            print(f"{c.name:<23} {every:>6}  {'never':<20} {'-':<13} {'-':>7} {fb:>9}  due now")
             continue
         if done is None:
             nxt = "due now"
@@ -138,7 +145,7 @@ def print_status(conn: sqlite3.Connection) -> None:
             nxt = "due now" if mins <= 0 else f"in {mins}m"
         records = "-" if row["records"] is None else str(row["records"])
         started = row["started_at"][:19].replace("T", " ")
-        print(f"{c.name:<23} {every:>6}  {started:<20} {row['status']:<13} {records:>7}  {nxt}")
+        print(f"{c.name:<23} {every:>6}  {started:<20} {row['status']:<13} {records:>7} {fb:>9}  {nxt}")
         if row["status"] in ("error", "skipped") and row["message"]:
             print(f"{'':<23}  └─ {row['message'][:110]}")
 

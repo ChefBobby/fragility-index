@@ -70,7 +70,13 @@ half the worst one. Scores older than 12 hours are reported as stale, not counte
 - Runs only when the evidence changed since the last score.
 - Daily spending cap; scoring pauses for the day once it is reached.
 - Server-side refusal fallback: if a safety filter declines (cyber data can trip one),
-  the request is re-run on a fallback model instead of failing.
+  the request is re-run on a fallback model instead of failing. Fallback scores count
+  at full weight in the meters and the Fragility Index, and are labeled: every score
+  records `scored_by` (`primary` or `fallback`), and fallback scores also record the
+  model that took over and the refusal's stop reason and category. (The API does not
+  send the primary model's explanation text when a fallback succeeds, so
+  `refusal_message` stays empty.) Each fallback is logged, and
+  `scheduler --status` shows a per-meter fallback count.
 - Feed text is passed as data inside `<evidence>` tags and the model is told not to
   follow instructions found there (prompt-injection guard).
 

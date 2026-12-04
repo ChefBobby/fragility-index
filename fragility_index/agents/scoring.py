@@ -74,12 +74,37 @@ def has_credentials() -> bool:
     return credentials.is_dir() and any(credentials.iterdir())
 
 
-def _fallback_model(response: Any) -> str | None:
-    """The model that took over after a refusal, if a fallback happened."""
-    for block in getattr(response, "content", None) or []:
-        if getattr(block, "type", None) == "fallback":
-            return getattr(getattr(block, "to", None), "model", None)
-    return None
+def fallback_details(response: Any) -> dict[str, Any] | None:
+    """If a fallback model produced this answer, describe the handoff. Otherwise None.
+
+    The API marks each handoff with a `fallback` content block: `from_` (the model
+    that declined), `to` (the model that took over) and `trigger` (type "refusal"
+    plus a policy category, which may be empty). The primary model's explanation
+    text is NOT included on this path; it only exists when the whole request is
+    refused. So refusal_message is stored empty rather than invented.
+
+    The API's documented signal that a fallback served the answer is a
+    "fallback_message" entry in usage.iterations, so we check that too: a fallback
+    is never missed even if no block is present.
+    """
+    blocks = [b for b in getattr(response, "content", None) or [] if getattr(b, "type", None) == "fallback"]
+    iterations = getattr(getattr(response, "usage", None), "iterations", None) or []
+    served_by_fallback = any(getattr(i, "type", None) == "fallback_message" for i in iterations)
+    if not blocks and not served_by_fallback:
+        return None
+
+    first_trigger = getattr(blocks[0], "trigger", None) if blocks else None
+    return {
+        "primary_model": getattr(getattr(blocks[0], "from_", None), "model", None) if blocks else None,
+        # The last hop's `to` is the model whose answer we received.
+        "fallback_model": (
+            getattr(getattr(blocks[-1], "to", None), "model", None) if blocks
+            else getattr(response, "model", None)
+        ),
+        "refusal_stop_reason": getattr(first_trigger, "type", None) or "refusal",
+        "refusal_category": getattr(first_trigger, "category", None),
+        "refusal_message": None,  # not provided by the API when a fallback succeeds
+    }
 
 
 def score_sector(
@@ -134,8 +159,8 @@ def score_sector(
         raise RuntimeError("response contained no structured answer")
 
     warnings = check_assessment(assessment, collect_refs(evidence))
-    fallback = _fallback_model(response)
-    served_model = getattr(response, "model", None) or settings.model
+    fallback = fallback_details(response)
+    served_model = (fallback and fallback["fallback_model"]) or getattr(response, "model", None) or settings.model
     # If a fallback ran, price everything at the more expensive of the two models.
     cost = max(
         estimate_cost_usd(settings.model, response.usage),
@@ -160,12 +185,27 @@ def score_sector(
         "input_tokens": getattr(response.usage, "input_tokens", None),
         "output_tokens": getattr(response.usage, "output_tokens", None),
         "cost_usd": cost,
+        # A fallback score counts at full weight; it is labeled, never discounted.
+        "scored_by": "fallback" if fallback else "primary",
+        "fallback_model": fallback["fallback_model"] if fallback else None,
+        "refusal_stop_reason": fallback["refusal_stop_reason"] if fallback else None,
+        "refusal_category": fallback["refusal_category"] if fallback else None,
+        "refusal_message": fallback["refusal_message"] if fallback else None,
     })
+    if fallback:
+        log.warning(
+            "score_%s: primary %s refused (stop reason: %s, category: %s); scored by fallback %s",
+            sector,
+            fallback["primary_model"] or settings.model,
+            fallback["refusal_stop_reason"],
+            fallback["refusal_category"] or "none given",
+            fallback["fallback_model"],
+        )
     for warning in warnings:
         log.warning("score_%s: %s", sector, warning)
 
     note = f"{assessment.score} ({level}, {assessment.confidence} confidence): {assessment.headline} [~${cost:.3f}"
-    note += f", fallback to {fallback}]" if fallback else "]"
+    note += f", scored by fallback {fallback['fallback_model']}]" if fallback else "]"
     return CollectResult(records=1, new=1, note=note)
 
 

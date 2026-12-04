@@ -139,7 +139,7 @@ def test_fallback_is_reported_and_priced_conservatively(conn):
     fallback_block = SimpleNamespace(type="fallback", to=SimpleNamespace(model="claude-opus-4-8"))
     client = FakeClient(content=[fallback_block], model="claude-opus-4-8")
     result = score_sector(conn, "cyber", client=client, settings=SETTINGS)
-    assert "fallback to claude-opus-4-8" in result.note
+    assert "scored by fallback claude-opus-4-8" in result.note
     # priced at Opus 4.8's higher rates
     assert latest_score(conn, "cyber")["cost_usd"] == pytest.approx(3000 * 5 / 1e6 + 1000 * 25 / 1e6)
 

@@ -156,7 +156,12 @@ CREATE TABLE IF NOT EXISTS meter_scores (
     model              TEXT NOT NULL,   -- model that produced the answer
     input_tokens       INTEGER,
     output_tokens      INTEGER,
-    cost_usd           REAL             -- estimate from published prices
+    cost_usd           REAL,            -- estimate from published prices
+    scored_by          TEXT NOT NULL DEFAULT 'primary',  -- primary | fallback
+    fallback_model     TEXT,            -- model that took over after a refusal
+    refusal_stop_reason TEXT,           -- why the primary model handed over ("refusal")
+    refusal_category   TEXT,            -- policy category, e.g. "cyber" (may be empty)
+    refusal_message    TEXT             -- explanation, when the API provides one
 );
 CREATE INDEX IF NOT EXISTS idx_scores_sector ON meter_scores (sector, scored_at);
 """
@@ -167,6 +172,30 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+# Columns added after a table was first created. CREATE TABLE IF NOT EXISTS never
+# changes an existing table, so connect() adds any of these that are missing.
+# Each entry: (table, column, definition). Only ever append to this list.
+MIGRATIONS = [
+    ("meter_scores", "scored_by", "TEXT NOT NULL DEFAULT 'primary'"),
+    ("meter_scores", "fallback_model", "TEXT"),
+    ("meter_scores", "refusal_stop_reason", "TEXT"),
+    ("meter_scores", "refusal_category", "TEXT"),
+    ("meter_scores", "refusal_message", "TEXT"),
+]
+
+
+def migrate(conn: sqlite3.Connection) -> list[str]:
+    """Add any missing columns to existing tables. Returns the columns it added."""
+    added = []
+    with conn:
+        for table, column, definition in MIGRATIONS:
+            existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+            if column not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+                added.append(f"{table}.{column}")
+    return added
+
+
 def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     """Open the database, creating the file and tables if they don't exist yet."""
     path = Path(db_path) if db_path else DEFAULT_DB_PATH
@@ -175,6 +204,7 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row  # lets you read columns by name: row["cve_id"]
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    migrate(conn)
     return conn
 
 
@@ -345,3 +375,13 @@ def save_score(conn: sqlite3.Connection, row: dict[str, Any]) -> int:
             [row[c] for c in columns],
         )
     return cur.lastrowid
+
+
+def fallback_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """How many saved scores per sector were produced by a fallback model."""
+    return {
+        row["sector"]: row["n"]
+        for row in conn.execute(
+            "SELECT sector, COUNT(*) AS n FROM meter_scores WHERE scored_by = 'fallback' GROUP BY sector"
+        )
+    }
