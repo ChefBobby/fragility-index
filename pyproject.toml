@@ -9,6 +9,8 @@ description = "A live monitor that scores public data about US critical infrastr
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "anthropic>=1.0",
+    "pydantic>=2.7",
     "python-dotenv>=1.0",
     "requests>=2.32",
 ]

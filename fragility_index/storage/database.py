@@ -137,6 +137,28 @@ CREATE TABLE IF NOT EXISTS eia_grid_hourly (
     PRIMARY KEY (period, respondent, series_type)
 );
 CREATE INDEX IF NOT EXISTS idx_eia_period ON eia_grid_hourly (period);
+
+-- Scores: one row per meter reading produced by a scoring agent --------------------
+CREATE TABLE IF NOT EXISTS meter_scores (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    sector             TEXT NOT NULL,   -- cyber | transportation | energy | federal_response
+    scored_at          TEXT NOT NULL,   -- UTC
+    score              INTEGER NOT NULL,  -- 0 (normal) to 100 (severe)
+    level              TEXT NOT NULL,   -- band computed from the score in code
+    headline           TEXT NOT NULL,
+    explanation        TEXT NOT NULL,
+    confidence         TEXT NOT NULL,   -- low | medium | high
+    drivers_json       TEXT NOT NULL,   -- what pushed the score, with evidence references
+    data_gaps_json     TEXT NOT NULL,
+    warnings_json      TEXT NOT NULL,   -- problems our own checks found in the answer
+    evidence_json      TEXT NOT NULL,   -- the exact evidence the model saw
+    evidence_hash      TEXT NOT NULL,   -- fingerprint, to skip re-scoring unchanged evidence
+    model              TEXT NOT NULL,   -- model that produced the answer
+    input_tokens       INTEGER,
+    output_tokens      INTEGER,
+    cost_usd           REAL             -- estimate from published prices
+);
+CREATE INDEX IF NOT EXISTS idx_scores_sector ON meter_scores (sector, scored_at);
 """
 
 
@@ -292,3 +314,34 @@ def upsert_kev_entries(conn: sqlite3.Connection, entries: Iterable[KevEntry]) ->
         for e in entries
     ]
     return upsert_rows(conn, "kev_vulnerabilities", rows, key=["cve_id"])
+
+
+# --- Meter scores --------------------------------------------------------------------
+
+
+def latest_score(conn: sqlite3.Connection, sector: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM meter_scores WHERE sector = ? ORDER BY scored_at DESC, id DESC LIMIT 1",
+        (sector,),
+    ).fetchone()
+
+
+def spend_today_usd(conn: sqlite3.Connection) -> float:
+    """Estimated scoring spend so far today (UTC day)."""
+    today = datetime.now(timezone.utc).date().isoformat()
+    row = conn.execute(
+        "SELECT COALESCE(SUM(cost_usd), 0) FROM meter_scores WHERE substr(scored_at, 1, 10) = ?",
+        (today,),
+    ).fetchone()
+    return float(row[0])
+
+
+def save_score(conn: sqlite3.Connection, row: dict[str, Any]) -> int:
+    columns = list(row)
+    with conn:
+        cur = conn.execute(
+            f"INSERT INTO meter_scores ({', '.join(columns)}) "
+            f"VALUES ({', '.join('?' for _ in columns)})",
+            [row[c] for c in columns],
+        )
+    return cur.lastrowid

@@ -21,7 +21,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from fragility_index.collectors.base import Collector, SkipRun
-from fragility_index.collectors.registry import ALL_COLLECTORS, get_collector
+from fragility_index.collectors.registry import all_jobs, get_collector
 from fragility_index.config import DATA_DIR, LOG_DIR
 from fragility_index.storage.database import (
     connect,
@@ -74,12 +74,13 @@ def run_collector(conn: sqlite3.Connection, collector: Collector) -> str:
 
 def run_due(
     conn: sqlite3.Connection,
-    collectors: Sequence[Collector] = ALL_COLLECTORS,
+    collectors: Sequence[Collector] | None = None,
     *,
     force: bool = False,
     now: datetime | None = None,
 ) -> dict[str, str]:
-    """Run each collector that is due (or all of them with force=True)."""
+    """Run each job that is due (or all of them with force=True)."""
+    collectors = all_jobs() if collectors is None else collectors
     now = now or datetime.now(timezone.utc)
     outcomes = {}
     for collector in collectors:
@@ -120,13 +121,14 @@ def single_instance(lock_path: Path = LOCK_PATH) -> Iterator[bool]:
 
 def print_status(conn: sqlite3.Connection) -> None:
     now = datetime.now(timezone.utc)
-    print(f"{'COLLECTOR':<14} {'EVERY':>7}  {'LAST RUN (UTC)':<20} {'STATUS':<13} {'RECORDS':>7}  NEXT")
-    for c in ALL_COLLECTORS:
+    print(f"{'JOB':<23} {'EVERY':>6}  {'LAST RUN (UTC)':<20} {'STATUS':<13} {'RECORDS':>7}  NEXT")
+    for c in all_jobs():
         row = last_run(conn, c.name)
         done = last_completed_run(conn, c.name)
-        every = f"{int(c.interval.total_seconds() // 60)}m"
+        minutes = int(c.interval.total_seconds() // 60)
+        every = f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}m"
         if row is None:
-            print(f"{c.name:<14} {every:>7}  {'never':<20} {'-':<13} {'-':>7}  due now")
+            print(f"{c.name:<23} {every:>6}  {'never':<20} {'-':<13} {'-':>7}  due now")
             continue
         if done is None:
             nxt = "due now"
@@ -136,9 +138,9 @@ def print_status(conn: sqlite3.Connection) -> None:
             nxt = "due now" if mins <= 0 else f"in {mins}m"
         records = "-" if row["records"] is None else str(row["records"])
         started = row["started_at"][:19].replace("T", " ")
-        print(f"{c.name:<14} {every:>7}  {started:<20} {row['status']:<13} {records:>7}  {nxt}")
+        print(f"{c.name:<23} {every:>6}  {started:<20} {row['status']:<13} {records:>7}  {nxt}")
         if row["status"] in ("error", "skipped") and row["message"]:
-            print(f"{'':<14}   └─ {row['message'][:110]}")
+            print(f"{'':<23}  └─ {row['message'][:110]}")
 
 
 def setup_logging() -> None:

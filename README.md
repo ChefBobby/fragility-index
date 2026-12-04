@@ -4,7 +4,7 @@ A live monitor of US critical infrastructure. It collects public data on cyber
 incidents, federal contracts, energy and transportation, then uses AI agents to
 score that data into a set of "fragility meters."
 
-> Status: early development. Five collectors run automatically; agents and dashboard are not built yet.
+> Status: early development. Five collectors run automatically, and AI scoring agents are built (they activate once Anthropic credentials are added). The dashboard is not built yet.
 
 ## How it works
 
@@ -39,6 +39,54 @@ All sources are public. Each collector runs automatically on its own schedule.
 - **FAA "closures"** are often partial (e.g. closed only to private planes) and can last months. Read the reason text.
 - **USAspending `award_amount`** is a contract's lifetime value. Old contracts reappear when modified; use `base_obligation_date` to find new awards.
 - **EIA's newest hour** is often incomplete. Unreported demand is stored as empty (not 0), and figures a few hours old are more reliable.
+
+## AI scoring
+
+Each sector meter is scored by Claude on a schedule. **Code gathers the evidence;
+Claude judges it.**
+
+1. `agents/evidence.py` summarizes the latest data with baselines, freshness and
+   reference ids (`kev:CVE-…`, `faa:…`), handling the data quirks above.
+2. Claude reads it with a fixed scoring guide (`agents/prompts.py`) and returns a
+   structured answer: score 0-100, headline, explanation, drivers citing evidence
+   refs, confidence, and data gaps.
+3. The answer is checked (score in range, every cited ref exists) and saved to
+   `meter_scores` together with the exact evidence, model, tokens and estimated cost.
+
+| Meter | Built from |
+|-------|------------|
+| `cyber` | KEV + ICS advisories, incl. ICS flaws that are also actively exploited |
+| `transportation` | FAA snapshots and 24-hour history |
+| `energy` | EIA actual demand vs. forecast (newest, incomplete hours excluded) |
+| `federal_response` | Newly signed DHS / Energy / Transportation contracts |
+
+Score bands: 0-19 normal, 20-39 guarded, 40-59 elevated, 60-79 high, 80-100 severe.
+The band label is computed from the number in code, so they can't disagree.
+
+**Fragility Index** (`agents/index.py`): half the average of fresh sector scores plus
+half the worst one. Scores older than 12 hours are reported as stale, not counted.
+
+**Safeguards**
+- Runs only when the evidence changed since the last score.
+- Daily spending cap; scoring pauses for the day once it is reached.
+- Server-side refusal fallback: if a safety filter declines (cyber data can trip one),
+  the request is re-run on a fallback model instead of failing.
+- Feed text is passed as data inside `<evidence>` tags and the model is told not to
+  follow instructions found there (prompt-injection guard).
+
+**Turning it on.** Add credentials, either `ANTHROPIC_API_KEY=...` in `.env`
+(recommended for the unattended schedule) or `ant auth login`. Then run
+`python -m fragility_index.scheduler --all` once to score immediately. Without
+credentials, scoring jobs are recorded as skipped and spend nothing.
+
+**Settings** (optional, in `.env`):
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `SCORING_MODEL` | `claude-opus-5-5` | e.g. `claude-sonnet-5-5` costs about half |
+| `SCORING_EFFORT` | `medium` | `low` / `medium` / `high` / `xhigh` / `max` |
+| `SCORING_INTERVAL_HOURS` | `3` | how often each meter is re-scored |
+| `SCORING_DAILY_BUDGET_USD` | `3.00` | daily cap on estimated scoring spend |
 
 ## Setup
 
@@ -78,10 +126,10 @@ during sleep run on wake.
 ### By hand
 
 ```bash
-python -m fragility_index.scheduler --status            # when each collector last ran
+python -m fragility_index.scheduler --status            # when each job last ran
 python -m fragility_index.scheduler                     # run whatever is due
 python -m fragility_index.scheduler --all               # run everything now
-python -m fragility_index.scheduler --only faa_status   # run one collector
+python -m fragility_index.scheduler --only faa_status   # run one job (e.g. score_cyber)
 
 pytest                                                  # run the tests (no internet needed)
 ```
