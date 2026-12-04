@@ -33,7 +33,11 @@ are only called when something meaningful changed. For live-condition sectors, \
 
 How to judge:
 - Start from the previous score and move it by what the new items add or remove. If \
-they don't change the picture, keep the score close to the previous one and say so.
+they don't change the picture, keep the score close to the previous one.
+- Do not compare the new score with the previous one anywhere in your answer (no \
+"up from", "down from", "unchanged", "previous score", "first assessment"). Code adds \
+that line automatically. Describe what is happening now and what changed in the \
+evidence, not how the number moved.
 - Routine activity belongs in the normal or guarded range; most days, most sectors \
 are normal or guarded.
 - Reserve high and severe scores for disruption that several data points corroborate. \
@@ -72,7 +76,7 @@ TRANSPORTATION (aviation): live FAA airport status.
 - Ground stops are the most serious event, then ground delay programs, then general delays.
 - Weather ground stops and delays at a few airports (thunderstorms, wind, snow, low \
 visibility) are routine: keep the score at about 15 or below, even at a major hub \
-such as Atlanta. Weather becomes significant only when it stops or heavily delays \
+such as Atlanta. Weather delays at up to about 5 airports still count as "a few". Weather becomes significant only when it stops or heavily delays \
 traffic across several FAA regions at once, or closes major airports for a long time.
 - Equipment outages or security reasons at several airports are significant whatever \
 the weather.
@@ -110,7 +114,7 @@ contracts point to stress. Routine procurement does not.
 RESCORE_NOTE = (
     "The scoring instructions have changed since the previous score. Judge this sector afresh "
     "from all the current evidence below under the current instructions. The previous score is "
-    "shown for reference only: do not anchor on it."
+    "shown for reference only: do not anchor on it, and do not mention it."
 )
 
 

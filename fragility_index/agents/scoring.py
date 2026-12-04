@@ -29,7 +29,7 @@ from typing import Any
 
 import anthropic
 
-from fragility_index.agents.assessment import MeterAssessment, check_assessment, level_for
+from fragility_index.agents.assessment import MeterAssessment, change_line, check_assessment, level_for
 from fragility_index.agents.evidence import (
     SECTORS,
     Snapshot,
@@ -169,7 +169,8 @@ def maybe_decay(
         "scored_at": now.isoformat(timespec="seconds"),
         "score": new_score,
         "level": level,
-        "headline": f"Quiet for {hours:.0f} hours: easing from {previous['score']} toward normal",
+        "headline": f"Quiet for {hours:.0f} hours: easing toward normal",
+        "change_text": change_line(new_score, previous["score"]) + " (quiet-day decay)",
         "explanation": (
             f"No new evidence for {hours:.0f} hours and no ongoing condition, so the score eased "
             f"{settings.decay_fraction:.0%} of the way from {previous['score']} toward the resting level of "
@@ -259,7 +260,9 @@ def score_sector(
     if assessment is None:
         raise RuntimeError("response contained no structured answer")
 
-    warnings = check_assessment(assessment, collect_refs(evidence))
+    previous_score = previous["score"] if previous else None
+    warnings = check_assessment(assessment, collect_refs(evidence), previous_score)
+    change = change_line(assessment.score, previous_score)
     fallback = fallback_details(response)
     served_model = (fallback and fallback["fallback_model"]) or getattr(response, "model", None) or settings.model
     # If a fallback ran, price everything at the more expensive of the two models.
@@ -281,6 +284,7 @@ def score_sector(
         "level": level,
         "headline": assessment.headline,
         "explanation": assessment.explanation,
+        "change_text": change,
         "confidence": assessment.confidence,
         "drivers_json": json.dumps([d.model_dump() for d in assessment.drivers]),
         "data_gaps_json": json.dumps(assessment.data_gaps),
@@ -321,7 +325,8 @@ def score_sector(
     for warning in warnings:
         log.warning("score_%s: %s", sector, warning)
 
-    note = f"{assessment.score} ({level}, {assessment.confidence} confidence): {assessment.headline} [~${cost:.3f}"
+    note = (f"{assessment.score} ({level}, {assessment.confidence} confidence; {change}): "
+            f"{assessment.headline} [~${cost:.3f}")
     note += f", scored by fallback {fallback['fallback_model']}]" if fallback else "]"
     return CollectResult(records=1, new=1, note=note)
 

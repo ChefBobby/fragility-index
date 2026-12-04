@@ -174,7 +174,8 @@ CREATE TABLE IF NOT EXISTS meter_scores (
     refusal_category   TEXT,            -- policy category, e.g. "cyber" (may be empty)
     refusal_message    TEXT,            -- explanation, when the API provides one
     cache_read_tokens  INTEGER,         -- prompt tokens served from the cache
-    cache_write_tokens INTEGER          -- prompt tokens written to the cache
+    cache_write_tokens INTEGER,         -- prompt tokens written to the cache
+    change_text        TEXT             -- e.g. "down 14 from 32", written by code
 );
 CREATE INDEX IF NOT EXISTS idx_scores_sector ON meter_scores (sector, scored_at);
 -- scored_by values: primary | fallback (a backup model answered) | decay (no model call)
@@ -248,6 +249,7 @@ MIGRATIONS = [
     ("contract_awards", "details_fetched_at", "TEXT"),
     ("meter_scores", "cache_read_tokens", "INTEGER"),
     ("meter_scores", "cache_write_tokens", "INTEGER"),
+    ("meter_scores", "change_text", "TEXT"),
 ]
 
 

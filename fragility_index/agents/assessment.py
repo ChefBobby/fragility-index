@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -58,7 +60,40 @@ class MeterAssessment(BaseModel):
     )
 
 
-def check_assessment(assessment: MeterAssessment, known_refs: set[str]) -> list[str]:
+def change_line(score: int, previous: int | None) -> str:
+    """The change-from-previous line, written by code so it is always right."""
+    if previous is None:
+        return "first score"
+    delta = score - previous
+    if delta == 0:
+        return f"unchanged at {score}"
+    return f"{'up' if delta > 0 else 'down'} {abs(delta)} from {previous}"
+
+
+_COMPARE_WORDS = re.compile(
+    r"\b(?:previous|prior|last|earlier|former|old|preceding)\s+(?:score|reading|rating|assessment|level|value)\b"
+    r"|\bfirst\s+(?:assessment|score|reading)\b"
+    r"|\bno\s+(?:previous|prior|earlier)\b",
+    re.I,
+)
+_MOVE_WORDS = r"(?:up|down|rose|risen|fell|fallen|dropped|drop|increased|decreased|lower|higher|raised|lowered|above|below|from|unchanged)"
+
+
+def mentions_previous_score(text: str, previous: int | None) -> bool:
+    """Does the text compare against the previous score? Catches the wording
+    ("previous score", "first assessment") and the number used as a comparison
+    ("down from 32", "above 32"), but not the same number in other contexts
+    ("32 airports")."""
+    if _COMPARE_WORDS.search(text):
+        return True
+    if previous is None:
+        return False
+    return bool(re.search(rf"\b{_MOVE_WORDS}\b[^.\d]{{0,25}}\b{previous}\b(?!\s*(?:%|percent|airports?|operators?|minutes?|min\b|items?|advisories|contracts?))", text, re.I))
+
+
+def check_assessment(
+    assessment: MeterAssessment, known_refs: set[str], previous_score: int | None = None
+) -> list[str]:
     """Our own checks on the answer. Returns warnings (empty if all is well).
 
     Raises ValueError for answers we refuse to store at all.
@@ -76,4 +111,11 @@ def check_assessment(assessment: MeterAssessment, known_refs: set[str]) -> list[
             warnings.append(f"driver cites no evidence: {driver.finding[:80]}")
     if len(assessment.headline) > 160:
         warnings.append("headline longer than 160 characters")
+    # The change line is written by code; the model is told not to describe it.
+    texts = {"headline": assessment.headline, "explanation": assessment.explanation}
+    texts.update({f"driver {i + 1}": d.finding for i, d in enumerate(assessment.drivers)})
+    texts.update({f"data gap {i + 1}": g for i, g in enumerate(assessment.data_gaps)})
+    flagged = [name for name, text in texts.items() if mentions_previous_score(text, previous_score)]
+    if flagged:
+        warnings.append(f"mentions the previous score (code writes that line): {', '.join(flagged)}")
     return warnings
