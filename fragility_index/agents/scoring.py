@@ -199,7 +199,10 @@ def score_sector(
     client: Any = None,
     settings: ScoringSettings | None = None,
     now: datetime | None = None,
+    rescore: bool = False,
 ) -> CollectResult:
+    """Score one sector if its evidence changed. rescore=True re-judges it from scratch
+    (all current items count as new), e.g. after the scoring instructions change."""
     settings = settings or ScoringSettings.from_env()
     now = now or datetime.now(timezone.utc)
     today: date = now.date()
@@ -207,7 +210,7 @@ def score_sector(
     snapshot = build_snapshot(conn, sector, today)
     state = get_state(conn, f"meter:{sector}")
     bookmark = set(state["keys"]) if state else None
-    changes = diff(snapshot, bookmark, today)
+    changes = diff(snapshot, None if rescore else bookmark, today)
     previous = latest_score(conn, sector)
 
     if not changes.any:
@@ -224,6 +227,8 @@ def score_sector(
         raise SkipRun(f"daily budget reached (${spent:.2f} of ${settings.daily_budget_usd:.2f})")
 
     evidence = build_evidence(conn, snapshot, changes, today)
+    if rescore:
+        evidence["rescore_after_instruction_change"] = True
     client = client or anthropic.Anthropic()
     try:
         response = client.beta.messages.parse(
@@ -232,7 +237,8 @@ def score_sector(
             system=CACHED_SYSTEM,
             messages=[{
                 "role": "user",
-                "content": build_user_message(sector, evidence, dict(previous) if previous else None),
+                "content": build_user_message(sector, evidence, dict(previous) if previous else None,
+                                              rescore=rescore),
             }],
             output_format=MeterAssessment,
             output_config={"effort": settings.effort},
@@ -318,6 +324,16 @@ def score_sector(
     note = f"{assessment.score} ({level}, {assessment.confidence} confidence): {assessment.headline} [~${cost:.3f}"
     note += f", scored by fallback {fallback['fallback_model']}]" if fallback else "]"
     return CollectResult(records=1, new=1, note=note)
+
+
+def make_rescorer(sector: str) -> Collector:
+    """A one-off job that re-judges a meter from scratch (scheduler --rescore)."""
+    return Collector(
+        name=f"score_{sector}",
+        description=f"Rescore the {sector.replace('_', ' ')} meter from scratch",
+        interval=CHECK_EVERY,
+        collect=lambda conn: score_sector(conn, sector, rescore=True),
+    )
 
 
 def make_scorer(sector: str) -> Collector:

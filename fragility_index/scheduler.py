@@ -5,6 +5,7 @@ Usage:
     python -m fragility_index.scheduler --all      # run every collector now
     python -m fragility_index.scheduler --only faa_status
     python -m fragility_index.scheduler --status   # show when each last ran
+    python -m fragility_index.scheduler --rescore transportation   # re-judge a meter
 """
 
 from __future__ import annotations
@@ -221,6 +222,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--all", action="store_true", help="run every collector now")
     parser.add_argument("--only", action="append", metavar="NAME", help="run just this collector")
     parser.add_argument("--status", action="store_true", help="show the last run of each collector")
+    parser.add_argument("--rescore", action="append", metavar="SECTOR",
+                        help="re-judge a meter from scratch (e.g. after changing its instructions)")
     args = parser.parse_args(argv)
 
     conn = connect()
@@ -235,7 +238,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 log.warning("Previous scheduler run still in progress; skipping this one")
                 return 0
             mark_interrupted_runs(conn)
-            if args.only:
+            if args.rescore:
+                from fragility_index.agents.evidence import SECTORS
+                from fragility_index.agents.scoring import make_rescorer
+
+                unknown = [x for x in args.rescore if x not in SECTORS]
+                if unknown:
+                    parser.error(f"unknown sector(s) {unknown}; choose from {SECTORS}")
+                outcomes = run_due(conn, [make_rescorer(x) for x in args.rescore], force=True)
+            elif args.only:
                 collectors = [get_collector(name) for name in args.only]
                 outcomes = run_due(conn, collectors, force=True)
             else:

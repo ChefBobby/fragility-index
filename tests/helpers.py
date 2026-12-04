@@ -121,3 +121,12 @@ def add_award(conn, key, amount=5_000_000, agency="Department of Energy", sub="D
 
 def hours_ago(n):
     return datetime.now(timezone.utc) - timedelta(hours=n)
+
+
+def set_hour(conn, h, op, actual, forecast=100.0, name=None, day="2099-01-01"):
+    """One operator's actual and forecast demand for one hour."""
+    period = f"{day}T{h:02d}"
+    with conn:
+        for series, value in (("D", actual), ("DF", forecast)):
+            conn.execute("INSERT OR REPLACE INTO eia_grid_hourly VALUES (?, ?, ?, ?, 't', ?, 'MWh', 'x', 'x')",
+                         (period, op, series, name or f"{op} Grid", value))

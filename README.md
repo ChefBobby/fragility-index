@@ -140,6 +140,15 @@ run the job records existing matches as a starting point instead of alerting on 
   send the primary model's explanation text when a fallback succeeds, so
   `refusal_message` stays empty.) Each fallback is logged, and
   `scheduler --status` shows a per-meter fallback count.
+- Weather calibration: routine weather (thunderstorm ground stops, delays at a few
+  airports, local snow) keeps a meter at about 15 or below; only major weather
+  (multi-state outages, a hurricane damaging far inland, a storm disrupting several
+  regions or transport modes) moves it, scored on impact whatever the cause. Live
+  checks of this run only on request, since they cost money:
+  `RUN_LIVE_EVALS=1 pytest tests/test_weather_calibration.py` (about 4 cents).
+- After changing the instructions, re-judge a meter from scratch with
+  `python -m fragility_index.scheduler --rescore transportation` (otherwise a meter
+  is only re-scored when its data changes).
 - Feed text is passed as data inside `<evidence>` tags and the model is told not to
   follow instructions found there (prompt-injection guard).
 

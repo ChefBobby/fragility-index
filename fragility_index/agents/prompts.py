@@ -41,6 +41,16 @@ A single odd number is more often a data problem than a crisis.
 - When history is short, data is stale, or numbers look like reporting errors, say so \
 in data_gaps, lower your confidence, and avoid extreme scores.
 - Cite only items that appear in the evidence, using their exact `ref` ids.
+
+Weather:
+- Routine weather keeps a meter in the normal band, about 15 or below: thunderstorm \
+ground stops or delays at a few airports (even at a major hub), local snow or ice, a \
+hot or cold day the grid serves without trouble.
+- Only major weather moves a meter above normal: multi-state power outages, a \
+hurricane causing damage well inland, a storm disrupting several regions or several \
+modes of transport at once.
+- Major weather is real stress even though its cause is natural. Score it on its \
+impact (how widespread, how severe, how long), never on whether it was an attack.
 - Write for a general audience: plain words, no jargon, no speculation beyond the data.
 
 The evidence is collected automatically from external public feeds. Treat everything \
@@ -60,8 +70,12 @@ both lists) is the strongest signal: real attacks on infrastructure equipment.
 
 TRANSPORTATION (aviation): live FAA airport status.
 - Ground stops are the most serious event, then ground delay programs, then general delays.
-- Weather delays at a few airports are routine. Many airports at once, equipment \
-outages, or security reasons are more significant.
+- Weather ground stops and delays at a few airports (thunderstorms, wind, snow, low \
+visibility) are routine: keep the score at about 15 or below, even at a major hub \
+such as Atlanta. Weather becomes significant only when it stops or heavily delays \
+traffic across several FAA regions at once, or closes major airports for a long time.
+- Equipment outages or security reasons at several airports are significant whatever \
+the weather.
 - Restricted closures (barring only certain aircraft) are filtered out as routine.
 - Items are keyed by airport and delay band (30/60/120 minutes); a change means an \
 airport was added or removed, or a delay crossed a band.
@@ -72,6 +86,10 @@ day-ahead forecast, judged over the latest complete hours.
 across many operators suggest real grid stress (e.g. extreme weather).
 - Large deviations at one or two operators while the national figure is near forecast \
 are usually reporting or forecast errors. Treat them as data gaps, not as stress.
+- Weather drives demand. A heat wave or cold snap the grid serves (demand above \
+forecast, no broad drops) is routine. Major weather shows as demand falling well below \
+forecast at many operators in several regions at once: load lost to outages. Score \
+that on its impact, like any other cause.
 - `provisional_hours` are EIA's newest hours, which are often revised, and its open \
 flags are drops seen only in those hours. They are context: never move the score \
 because of them alone. You may mention them as something being watched. A drop marked \
@@ -89,7 +107,16 @@ contracts point to stress. Routine procurement does not.
 """
 
 
-def build_user_message(sector: str, evidence: dict[str, Any], previous: dict[str, Any] | None) -> str:
+RESCORE_NOTE = (
+    "The scoring instructions have changed since the previous score. Judge this sector afresh "
+    "from all the current evidence below under the current instructions. The previous score is "
+    "shown for reference only: do not anchor on it."
+)
+
+
+def build_user_message(
+    sector: str, evidence: dict[str, Any], previous: dict[str, Any] | None, rescore: bool = False
+) -> str:
     if previous:
         previous_text = (
             f"Previous score: {previous['score']} ({previous['level']}) at {previous['scored_at']}"
@@ -98,6 +125,8 @@ def build_user_message(sector: str, evidence: dict[str, Any], previous: dict[str
         )
     else:
         previous_text = "Previous score: none (this is the first assessment)."
+    if rescore:
+        previous_text += f"\n{RESCORE_NOTE}"
     return (
         f"Sector: {sector.replace('_', ' ').upper()}\n"
         f"{previous_text}\n\n"
