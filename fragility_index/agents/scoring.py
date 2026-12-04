@@ -1,6 +1,8 @@
 """Scoring agents: Claude reads what's new for a sector and returns a 0-100 meter reading.
 
-Each sector is a scheduled job that checks every 15 minutes. One run:
+Each sector is a scheduled job that checks every 15 minutes. One run (the steps are
+nodes of a LangGraph graph in agents/graph.py; this module keeps the settings,
+helpers and the scheduler jobs):
   1. builds a snapshot of the sector in plain code and compares it with the
      meter's bookmark (what it saw at its last score)                  (free)
   2. nothing meaningful changed: maybe apply quiet-day decay, then stop  (free)
@@ -23,34 +25,16 @@ import logging
 import os
 import sqlite3
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-import anthropic
-
-from fragility_index.agents.assessment import MeterAssessment, change_line, check_assessment, level_for
-from fragility_index.agents.evidence import (
-    SECTORS,
-    Snapshot,
-    build_evidence,
-    build_snapshot,
-    collect_refs,
-    diff,
-    evidence_hash,
-)
-from fragility_index.agents.pricing import estimate_cost_usd
-from fragility_index.agents.prompts import SYSTEM_PROMPT, build_user_message
-from fragility_index.collectors.base import CollectResult, Collector, SkipRun
+from fragility_index.agents.assessment import change_line, level_for
+from fragility_index.agents.evidence import SECTORS, Snapshot
+from fragility_index.agents.prompts import SYSTEM_PROMPT
+from fragility_index.collectors.base import CollectResult, Collector
 from fragility_index.config import get_float_setting, get_setting
-from fragility_index.storage.database import (
-    get_state,
-    latest_score,
-    save_score,
-    save_state,
-    spend_today_usd,
-    utc_now,
-)
+from fragility_index.storage.database import save_score
 
 log = logging.getLogger(__name__)
 
@@ -203,132 +187,19 @@ def score_sector(
     rescore: bool = False,
 ) -> CollectResult:
     """Score one sector if its evidence changed. rescore=True re-judges it from scratch
-    (all current items count as new), e.g. after the scoring instructions change."""
-    settings = settings or ScoringSettings.from_env()
-    now = now or datetime.now(timezone.utc)
-    today: date = now.date()
+    (all current items count as new), e.g. after the scoring instructions change.
 
-    snapshot = build_snapshot(conn, sector, today)
-    state = get_state(conn, f"meter:{sector}")
-    bookmark = set(state["keys"]) if state else None
-    changes = diff(snapshot, None if rescore else bookmark, today)
-    previous = latest_score(conn, sector)
+    The steps run as a LangGraph graph: see agents/graph.py."""
+    from fragility_index.agents.graph import run_scoring  # graph.py imports this module
 
-    if not changes.any:
-        decayed, reason = maybe_decay(conn, snapshot, previous, settings, now)
-        if decayed:
-            return decayed
-        return CollectResult(records=0, new=0, note=f"no new evidence ({reason})", not_modified=True)
-
-    if client is None and not has_credentials():
-        raise SkipRun("no Anthropic credentials (set ANTHROPIC_API_KEY in .env or run `ant auth login`)")
-
-    spent = spend_today_usd(conn)
-    if spent >= settings.daily_budget_usd:
-        raise SkipRun(f"daily budget reached (${spent:.2f} of ${settings.daily_budget_usd:.2f})")
-
-    evidence = build_evidence(conn, snapshot, changes, today)
-    if rescore:
-        evidence["rescore_after_instruction_change"] = True
-    client = client or anthropic.Anthropic()
-    try:
-        response = client.beta.messages.parse(
-            model=settings.model,
-            max_tokens=MAX_TOKENS,
-            system=CACHED_SYSTEM,
-            messages=[{
-                "role": "user",
-                "content": build_user_message(sector, evidence, dict(previous) if previous else None,
-                                              rescore=rescore),
-            }],
-            output_format=MeterAssessment,
-            output_config={"effort": settings.effort},
-            betas=[FALLBACK_BETA],
-            fallbacks="default",
-        )
-    except anthropic.AuthenticationError:
-        raise RuntimeError("Anthropic rejected the credentials; check the key or sign in again") from None
-    except anthropic.PermissionDeniedError as exc:
-        raise RuntimeError(f"Anthropic denied the request: {exc.message}") from None
-
-    if response.stop_reason == "refusal":
-        category = getattr(getattr(response, "stop_details", None), "category", None)
-        raise RuntimeError(f"Claude declined to score {sector} even after fallback (category: {category})")
-    if response.stop_reason == "max_tokens":
-        raise RuntimeError("answer was cut off at max_tokens")
-    assessment: MeterAssessment | None = response.parsed_output
-    if assessment is None:
-        raise RuntimeError("response contained no structured answer")
-
-    previous_score = previous["score"] if previous else None
-    warnings = check_assessment(assessment, collect_refs(evidence), previous_score)
-    change = change_line(assessment.score, previous_score)
-    fallback = fallback_details(response)
-    served_model = (fallback and fallback["fallback_model"]) or getattr(response, "model", None) or settings.model
-    # If a fallback ran, price everything at the more expensive of the two models.
-    cost = max(
-        estimate_cost_usd(settings.model, response.usage),
-        estimate_cost_usd(served_model, response.usage),
+    state = run_scoring(
+        conn, sector,
+        client=client,
+        settings=settings or ScoringSettings.from_env(),
+        now=now or datetime.now(timezone.utc),
+        rescore=rescore,
     )
-    usage = response.usage
-    input_tokens = getattr(usage, "input_tokens", 0) or 0
-    output_tokens = getattr(usage, "output_tokens", 0) or 0
-    cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
-    cache_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
-    level = level_for(assessment.score)
-
-    save_score(conn, {
-        "sector": sector,
-        "scored_at": utc_now(),
-        "score": assessment.score,
-        "level": level,
-        "headline": assessment.headline,
-        "explanation": assessment.explanation,
-        "change_text": change,
-        "confidence": assessment.confidence,
-        "drivers_json": json.dumps([d.model_dump() for d in assessment.drivers]),
-        "data_gaps_json": json.dumps(assessment.data_gaps),
-        "warnings_json": json.dumps(warnings),
-        "evidence_json": json.dumps(evidence, sort_keys=True),
-        "evidence_hash": evidence_hash(evidence),
-        "model": served_model,
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "cache_read_tokens": cache_read,
-        "cache_write_tokens": cache_write,
-        "cost_usd": cost,
-        # A fallback score counts at full weight; it is labeled, never discounted.
-        "scored_by": "fallback" if fallback else "primary",
-        "fallback_model": fallback["fallback_model"] if fallback else None,
-        "refusal_stop_reason": fallback["refusal_stop_reason"] if fallback else None,
-        "refusal_category": fallback["refusal_category"] if fallback else None,
-        "refusal_message": fallback["refusal_message"] if fallback else None,
-    })
-    # Move the bookmark only after a score is saved, so a failed call is retried.
-    save_state(conn, f"meter:{sector}", {"keys": sorted(snapshot.items)})
-
-    log.info(
-        "score_%s: cost $%.4f (model %s; tokens: %d input, %d output, %d cache read, %d cache write; "
-        "%d new, %d ended)",
-        sector, cost, served_model, input_tokens, output_tokens, cache_read, cache_write,
-        len(changes.added), len(changes.removed),
-    )
-    if fallback:
-        log.warning(
-            "score_%s: primary %s refused (stop reason: %s, category: %s); scored by fallback %s",
-            sector,
-            fallback["primary_model"] or settings.model,
-            fallback["refusal_stop_reason"],
-            fallback["refusal_category"] or "none given",
-            fallback["fallback_model"],
-        )
-    for warning in warnings:
-        log.warning("score_%s: %s", sector, warning)
-
-    note = (f"{assessment.score} ({level}, {assessment.confidence} confidence; {change}): "
-            f"{assessment.headline} [~${cost:.3f}")
-    note += f", scored by fallback {fallback['fallback_model']}]" if fallback else "]"
-    return CollectResult(records=1, new=1, note=note)
+    return state["result"]
 
 
 def make_rescorer(sector: str) -> Collector:

@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=1.0",
+    "langgraph>=1.2,<2",
     "pydantic>=2.7",
     "python-dotenv>=1.0",
     "requests>=2.32",
@@ -22,3 +23,12 @@ dev = [
 
 [tool.setuptools.packages.find]
 include = ["fragility_index*"]
+
+[tool.pytest.ini_options]
+# LangGraph pulls in langsmith (LangChain's tracing service; it stays off without
+# LANGSMITH_* settings). Skip its unused pytest plugin, and hide its Python 3.14
+# deprecation notice, which is inside langsmith's own code.
+addopts = "-p no:langsmith_plugin"
+filterwarnings = [
+    "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning:langsmith",
+]

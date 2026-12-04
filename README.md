@@ -45,13 +45,32 @@ All sources are public. Each collector runs automatically on its own schedule.
 Each sector meter is scored by Claude on a schedule. **Code gathers the evidence;
 Claude judges it.**
 
-1. `agents/evidence.py` summarizes the latest data with baselines, freshness and
-   reference ids (`kev:CVE-…`, `faa:…`), handling the data quirks above.
-2. Claude reads it with a fixed scoring guide (`agents/prompts.py`) and returns a
-   structured answer: score 0-100, headline, explanation, drivers citing evidence
-   refs, confidence, and data gaps.
-3. The answer is checked (score in range, every cited ref exists) and saved to
-   `meter_scores` together with the exact evidence, model, tokens and estimated cost.
+The steps run as a [LangGraph](https://langchain-ai.github.io/langgraph/) graph
+(`agents/graph.py`, spec section 9.4). Each step is a node: a small function that
+reads a shared state and fills in its part. Edges decide what runs next.
+
+```
+START → tagger ─(nothing new)→ decay → END
+          └─(something new)→ context ─(credentials and budget ok)→ analyst → guardrail → save → END
+```
+
+1. **Tagger** (code): builds the sector snapshot (`agents/evidence.py`), compares it
+   with the meter's bookmark, and labels each new item with sector, severity and
+   location (`agents/tagger.py`). Items the rules can't place are listed as
+   untagged, ready for a cheap model later. Labels are not sent to Claude.
+2. **Decay** (code, $0): runs only when nothing changed. Quiet-day decay or stop.
+3. **Context** (code): the new items with baselines, freshness and reference ids
+   (`kev:CVE-…`, `faa:…`), the previous score, and the other meters' current state
+   (collected for the coming cluster watcher, not sent to Claude yet). The memory
+   store (RAG) plugs in here later.
+4. **Analyst**: Claude reads the evidence with a fixed scoring guide
+   (`agents/prompts.py`) and returns a structured answer: score 0-100, headline,
+   explanation, drivers citing evidence refs, confidence, and data gaps.
+5. **Guardrail** (code): checks the answer (below) and writes the change line.
+6. **Save** (code): stores the score in `meter_scores` with the exact evidence,
+   model, tokens and estimated cost, then moves the bookmark.
+
+Print the graph as a Mermaid diagram: `python -m fragility_index.agents.graph`.
 
 | Meter | Built from |
 |-------|------------|
@@ -150,6 +169,13 @@ run the job records existing matches as a starting point instead of alerting on 
   saved as `change_text`; the model is told not to describe it, and any answer that
   mentions the previous score anyway (headline, explanation, drivers or data gaps)
   is flagged in `warnings_json` and logged.
+- Claim guardrails (`agents/guardrails.py`, warnings only): "confirmed" attached to
+  a provisional item (government sources are primary for their own facts, so "CISA
+  confirms active exploitation" is fine); events called linked when the cited
+  items share no CVE, vendor or threat actor; and events called coordinated, which
+  always warns for now because no source can show intent. Negations ("not yet
+  confirmed", "no sign of coordination") don't count. Any warning marks the score
+  for review; the review queue will collect them.
 - After changing the instructions, re-judge a meter from scratch with
   `python -m fragility_index.scheduler --rescore transportation` (otherwise a meter
   is only re-scored when its data changes).

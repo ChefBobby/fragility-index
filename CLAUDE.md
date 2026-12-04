@@ -40,7 +40,45 @@ Score bands: 0–19 normal, 20–39 guarded, 40–59 elevated, 60–79 high, 80�
 4. **No predictions.** Meters describe stress *now*, from data in hand. No
    forecasting, no speculation beyond the data, plain words for a general audience.
 
+## Spec section 9: architecture (summary of the user's text, 2026-12-04)
+
+Continuous: items move through as they arrive; meters recalculate on change.
+1. Collectors: one job per source, own schedule. Later exposed as MCP tools so the
+   analyst can call a source directly.
+2. Event store: raw items and scored events with timestamps (spec says DuckDB; SQLite
+   is fine).
+3. Memory: vector store of past events ("has something similar happened?"). RAG, next.
+4. Analysis agents, wired with LangGraph:
+   - a. Tagger: code rules label sector, location, severity; a cheap model only for
+     items the rules can't place.
+   - b. Context finder: related past events plus the other meters' current state.
+   - c. Analyst: Claude now, DeepSeek V4 later, meter by meter. Weighs attack against
+     failure, checks the base rate, explains with sources.
+   - d. Cluster watcher (later): unusual combinations across meters in one window.
+   - e. Guardrail: anything labeled confirmed without a primary source, or events
+     called coordinated without evidence.
+5. Interfaces (later): dashboard, review queue, email and Telegram alerts.
+
+Safeguards: rule-based critical alerts with no model, labeled fallback at full
+weight, daily spending cap.
+
 ## Decisions made (don't re-litigate without the user)
+
+**Scoring pipeline (LangGraph, `agents/graph.py`)**
+- Nodes, one job each: tagger → (nothing new) decay | context → budget gate →
+  analyst → guardrail → save. `score_sector()` keeps its signature and runs the graph.
+- State (`MeterState`) is the per-run data; runtime context (`ScoringContext`) holds
+  conn, client and settings. No checkpointer (`job_state` does that job).
+- The restructure changed no behavior: same prompt, same request, same logger name.
+- Tagger labels (`agents/tagger.py`) and the other meters' state are collected in the
+  state but **not sent to the model**. Cross-meter context gets added on purpose,
+  with tests, when the cluster watcher is built.
+- The cluster-watcher slot is between the budget gate and the analyst. All
+  model-specific code stays in the analyst node (for a later DeepSeek swap).
+- LangGraph 1.2 on Python 3.14 works (officially listed only up to 3.13). Its
+  `langsmith` dependency has its pytest plugin disabled and a 3.14 deprecation
+  warning filtered; tracing is off (no `LANGSMITH_*` settings).
+
 
 **Scoring model and calls**
 - Default model: `claude-sonnet-5-5` (`SCORING_MODEL`), effort `medium`. Called via
@@ -111,6 +149,15 @@ Score bands: 0–19 normal, 20–39 guarded, 40–59 elevated, 60–79 high, 80�
 - The model is told not to compare scores. `check_assessment` flags any text that
   does.
 - Also checked: unknown refs, a driver without refs, a headline over 160 characters.
+- Claim guardrails in `agents/guardrails.py` (warnings only; any warning sets
+  `needs_review`, and the review queue will collect these later):
+  - "confirmed" attached to non-primary items: the evidence sections in
+    `NON_PRIMARY_SECTIONS` (provisional EIA hours and open flags; media chatter
+    later). Government sources are primary for their own facts.
+  - "linked/related" is fine only when the cited items share a CVE, vendor (also
+    matched in an ICS title) or threat actor.
+  - "coordinated/orchestrated/same actor" always warns: no source can show intent.
+  - Negations and cause wording ("linked to storms") don't count.
 
 **Alerts** (rules, no model, every 15 minutes)
 - `ics_critical`: CVSS 9.0 or higher.
@@ -153,6 +200,7 @@ python -m fragility_index.scheduler                         # run whatever is du
 python -m fragility_index.scheduler --all | --only NAME     # force jobs
 python -m fragility_index.scheduler --status                # jobs, cost, flags
 python -m fragility_index.scheduler --rescore SECTOR        # re-judge after an instructions change
+python -m fragility_index.agents.graph                      # print the scoring graph (Mermaid)
 ```
 
 ## Layout
@@ -163,7 +211,10 @@ python -m fragility_index.scheduler --rescore SECTOR        # re-judge after an 
   - `evidence.py`: snapshots, diff, ranking
   - `prompts.py`: system prompt and sector guides
   - `scoring.py`: calls, decay, rescore
+  - `graph.py`: the LangGraph pipeline (state, nodes, edges)
+  - `tagger.py`: sector, severity and location labels
   - `assessment.py`: schema, checks, change line
+  - `guardrails.py`: confirmed, linked and coordinated claim checks
   - `provisional.py`, `alerts.py`, `faa_regions.py`, `index.py`, `pricing.py`
 - `fragility_index/filters.py`: contract and agency filters.
 - `fragility_index/storage/database.py`: SQLite at `data/fragility.db`, MIGRATIONS
@@ -175,12 +226,13 @@ python -m fragility_index.scheduler --rescore SECTOR        # re-judge after an 
 ## Current status (2026-12-04)
 
 - All 5 collectors, alerts, provisional flags and 4 scorers run every 15 minutes via
-  launchd. 217 tests pass, 3 live tests skip.
-- Latest scores: cyber 30 (guarded), transportation 12 (normal), energy 6 (normal),
-  federal_response 12 (normal). Scoring spend about $0.12 so far, in 10 calls.
+  launchd. Scoring now runs as a LangGraph graph. 271 tests pass, 3 live tests skip.
+- Latest scores: cyber 30 (guarded), transportation 13 (normal), energy 6 (normal),
+  federal_response 12 (normal). Scoring spend about $0.14 so far, in 11 calls.
+- New claim guardrails, run over all 11 saved scores: no warnings.
 - Provisional flags so far: 9 operator drops and 4 reported zeros, most revised away.
   No national drops.
-- Latest commit: see `git log`. Engineering notes hold 12 entries.
+- Latest commit: see `git log`. Engineering notes hold 13 entries.
 
 **Next up / open items**
 - Dashboard (meters, change lines, flagged-not-scored, alerts, evidence).
@@ -188,3 +240,7 @@ python -m fragility_index.scheduler --rescore SECTOR        # re-judge after an 
 - Confirmation sources for provisional flags (outage trackers, Cloudflare Radar).
 - Tune flag thresholds after a week of firing-rate data (around 2026-12-11).
 - Replace the reconstructed spec rules above with the spec's own wording.
+- Spec 9 pieces still to build: memory store / RAG (next, plugs into the context
+  node), cheap-model tagger for `untagged` items, cluster watcher (with cross-meter
+  context sent to the model, on purpose and tested), review queue (reads scores whose
+  `warnings_json` is not empty), collectors as MCP tools, DeepSeek analyst.

@@ -291,3 +291,32 @@ at simple arithmetic and comparisons. Anything that can be computed exactly shou
 be computed in code, and the model's prose should be checked against it.
 
 *Fix: commit `82edf63`.*
+
+---
+
+## 2026-12-04 · Moving the scoring code into a graph silently renamed its log lines
+
+**What went wrong.** When the scoring steps moved from `agents/scoring.py` into the
+new LangGraph graph in `agents/graph.py`, the cost and warning log lines moved with
+them and started coming from a different logger (`agents.graph` instead of
+`agents.scoring`). Nothing broke loudly. Anything that reads or filters the logs
+by name would just have stopped seeing the cost lines.
+
+**How we found it.** An existing test,
+`test_cache_tokens_are_saved_logged_and_priced`, listens to the scoring logger for
+the cost line, and it failed after the move. The same test run caught a second
+slip, this one in a new guardrail: "awaits confirmation" was read as a claim of
+confirmation, because the negation list had "awaiting" but not "awaits".
+
+**The fix.** The graph logs under the old logger name, so log output is identical.
+"await", "awaits" and "awaited" now count as negations, with a test case. Installing
+LangGraph also brought in `langsmith`, whose code triggers a Python 3.14
+deprecation warning. Its unused pytest plugin is now turned off and the warning
+is filtered in tests. Tracing stays off because no `LANGSMITH_*` settings exist.
+
+**Why it matters.** A restructure is only safe if behavior stays exactly the same,
+including side effects like logs. The full existing test suite ran unchanged against
+the new graph as the proof.
+
+*Fix: the commit that adds `agents/graph.py`.*
+
