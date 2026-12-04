@@ -56,6 +56,22 @@ CREATE TABLE IF NOT EXISTS kev_vulnerabilities (
     last_seen_at         TEXT NOT NULL   -- when our collector last saw it (UTC)
 );
 CREATE INDEX IF NOT EXISTS idx_kev_date_added ON kev_vulnerabilities (date_added);
+
+-- Cyber: CISA Industrial Control Systems (ICS) advisories -------------------------
+CREATE TABLE IF NOT EXISTS ics_advisories (
+    advisory_id    TEXT PRIMARY KEY,  -- e.g. ICSA-26-335-01
+    title          TEXT,              -- usually vendor + product, e.g. "WAGO OS Linux"
+    link           TEXT,
+    published_at   TEXT,              -- UTC, ISO format
+    summary        TEXT,              -- CISA's one-paragraph risk summary
+    cve_ids        TEXT,              -- JSON list, e.g. ["CVE-2026-80466"]
+    max_cvss       REAL,              -- highest severity score found (0-10), best effort
+    csaf_url       TEXT,              -- machine-readable version of the advisory
+    full_text      TEXT,              -- whole advisory with HTML removed
+    first_seen_at  TEXT NOT NULL,
+    last_seen_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ics_published ON ics_advisories (published_at);
 """
 
 

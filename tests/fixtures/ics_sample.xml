@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>ICS Advisories (sample for tests)</title>
+    <link>https://example.com/</link>
+    <description>Fake feed with the same shape as CISA's</description>
+    <item>
+      <title>ExampleCorp Pump Controller</title>
+      <link>https://www.cisa.gov/news-events/ics-advisories/icsa-99-001-01</link>
+      <description>&lt;p&gt;&lt;a href="https://example.com/csaf/icsa-99-001-01.json"&gt;&lt;strong&gt;View CSAF&lt;/strong&gt;&lt;/a&gt;&lt;/p&gt;
+&lt;h2&gt;Summary&lt;/h2&gt;
+&lt;p&gt;&lt;strong&gt;Successful exploitation could allow an attacker to stop the pump &amp;amp; alter set points.&lt;/strong&gt;&lt;/p&gt;
+&lt;ul&gt;&lt;li&gt;Pump Controller &amp;lt;2.0 (CVE-0000-1001, CVE-0000-1002, CVE-0000-1001)&lt;/li&gt;&lt;/ul&gt;
+&lt;h2&gt;Vulnerabilities&lt;/h2&gt;
+&lt;table&gt;&lt;tr&gt;&lt;th&gt;CVSS&lt;/th&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;v3 7.5&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;v4 9.3&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;</description>
+      <pubDate>Tue, 01 Dec 26 12:00:00 +0000</pubDate>
+      <dc:creator>CISA</dc:creator>
+      <guid>/node/1</guid>
+    </item>
+    <item>
+      <title>SampleSoft HMI</title>
+      <link>https://www.cisa.gov/news-events/ics-advisories/icsma-99-002-01/</link>
+      <description>&lt;p&gt;No summary heading in this one, and no CVEs or scores.&lt;/p&gt;</description>
+      <pubDate>not a date</pubDate>
+      <guid>/node/2</guid>
+    </item>
+    <item>
+      <title>Broken item with no link</title>
+      <description>Should be skipped.</description>
+      <guid>/node/3</guid>
+    </item>
+  </channel>
+</rss>
