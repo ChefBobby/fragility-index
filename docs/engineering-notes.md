@@ -97,6 +97,101 @@ distorted baseline.
 
 ---
 
+## 2026-12-04 · CISA contracts missed by the agency filter
+
+**What went wrong.** The federal response meter was supposed to narrow Homeland
+Security contracts to CISA, FEMA, the Coast Guard and TSA. Filtering on the agency
+that *awarded* each contract would have found zero CISA contracts.
+
+**How we found it.** Before writing the filter, we listed which Homeland Security
+offices actually appear in the contract data. CISA wasn't there at all. Its
+contracts are signed by DHS's central Office of Procurement Operations (37
+contracts in our data). A test request to USAspending showed it also reports which
+office *pays* for each contract.
+
+**The fix.** The collector now stores each contract's funding office, and the filter
+accepts a Homeland Security contract if CISA, FEMA, the Coast Guard or TSA either
+awarded or funded it. On the next run, 7 CISA-funded contracts appeared that the
+original filter would have missed. A test covers a CISA contract signed by the
+procurement office.
+
+**Why it matters.** The obvious field isn't always the right one. Checking what the
+data really contains before writing a filter avoids building something that looks
+right and quietly returns nothing.
+
+*Fix: commit `e3d02d2` (cost-cutting changes).*
+
+---
+
+## 2026-12-04 · Energy thresholds that would have blocked decay forever
+
+**What went wrong.** The energy meter treats "many grid operators far off forecast"
+as an ongoing condition, which stops it from easing back down on quiet days. The
+first threshold was 3 operators. In real data, 6 to 11 of about 64 operators are
+*always* 15% or more off forecast, from reporting quirks rather than grid stress.
+The meter would never have decayed.
+
+**How we found it.** After building the feature but before it scored anything, we
+measured the count across two days of real data, checking every few hours. It never
+went below 6 and peaked at 11.
+
+**The fix.** The thresholds now start above that normal background: 12, 16 and 20
+operators. A test checks that 8 operators off forecast doesn't count as a condition.
+The thresholds are settings, so they can be retuned as more data comes in.
+
+**Why it matters.** A threshold has to be calibrated against what "normal" actually
+looks like. A number picked by intuition can disable a feature without any error.
+
+*Fix: commit `e3d02d2`.*
+
+---
+
+## 2026-12-04 · One shared flaw that would have frozen the cyber meter for a month
+
+**What went wrong.** The cyber meter treated "an industrial advisory whose flaw is
+also being actively exploited, in the last 30 days" as an ongoing condition that
+blocks decay. In the real data, 7 advisories qualified. Six were Siemens advisories
+from mid-November that all share one software component flaw (CVE-2026-111497).
+The cyber meter couldn't have decayed until mid-December.
+
+**How we found it.** The same check as the energy thresholds: before going live, we
+asked which real items made each meter "ongoing", then listed the advisories behind
+the cyber count.
+
+**The fix.** Only advisories published in the last 7 days count as ongoing. The
+30-day count stays in the meter's two-line summary as context. A test checks that a
+20-day-old advisory no longer blocks decay but a new one does.
+
+**Why it matters.** Real data repeats itself: one vendor publishes the same
+underlying flaw across many products. A rule that counts items can be dominated by
+a single event.
+
+*Fix: commit `e3d02d2`.*
+
+---
+
+## 2026-12-04 · Decay that rounding would have left stuck
+
+**What went wrong.** On quiet days a meter eases 25% of the way back toward 10. For
+a score of 12 that means 11.5, and Python rounds 11.5 to 12 (it rounds halves to the
+nearest even number). So a score of 12 would never actually decay.
+
+**How we found it.** A unit test listing expected decay steps failed on the case
+12 → 11. The same round of tests caught a second bug: the decay entry was dated with
+the computer's clock instead of the run's own time, so tests simulating "25 hours
+later" decayed twice.
+
+**The fix.** Each decay now moves at least one point, and decay entries use the
+run's time. Tests cover 12 → 11, 11 → 10, and one decay per quiet day.
+
+**Why it matters.** Small numeric details like rounding cause bugs that only show up
+at the edges. Writing out expected values for edge cases, not just typical ones,
+catches them before real data does.
+
+*Fix: commit `e3d02d2`.*
+
+---
+
 ## 2026-12-04 · Zeros stored as missing, which would have hidden a real blackout
 
 **What went wrong.** The fix for false blackouts (above) stored every 0 as
@@ -117,6 +212,31 @@ and for a monitor, missing a real blackout is the worse failure. Hiding a sympto
 is not the same as handling it.
 
 *Fix: commit `f4b5a89` (provisional energy hours).*
+
+---
+
+## 2026-12-04 · Tiny no-bid contracts flooding the federal meter
+
+**What went wrong.** Sole-source and no-bid contracts were set to reach the model at
+any value. In the real data, 40 of the 57 contracts the federal meter tracked were
+small no-bid purchases, with a median value of about $46,000. Small purchases are
+routinely not competed, so these were mostly routine. And since new ones arrive
+constantly, the meter would have paid for a model call after almost every
+contracts check.
+
+**How we found it.** After building the filters, we broke down *why* each tracked
+contract had passed. The no-bid exception accounted for nearly three-quarters.
+
+**The fix.** No-bid contracts now need to be worth $250,000 or more (a setting).
+Emergency contracts and awards to watched recipients still pass at any value. The
+meter went from 57 tracked contracts to 21. Tests cover the floor, the boundary, and
+a small contract that is both emergency and no-bid.
+
+**Why it matters.** A rule that sounds sensible ("flag every no-bid contract") can
+drown the signal in routine noise and drive up cost. Looking at what a filter
+actually lets through is the only way to know.
+
+*Fix: commit `4f6d9a6`.*
 
 ---
 
