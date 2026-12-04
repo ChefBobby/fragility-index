@@ -1,0 +1,113 @@
+"""Collector for CISA's Known Exploited Vulnerabilities (KEV) catalog.
+
+KEV lists software flaws that attackers are actively exploiting in the wild.
+CISA publishes it as a free JSON feed with no API key required.
+
+Run it with:  python -m fragility_index.collectors.cisa_kev
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from typing import Any
+
+import requests
+
+from fragility_index.storage.database import connect, upsert_kev_entries
+
+KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+USER_AGENT = "fragility-index/0.1 (public-data research project)"
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class KevEntry:
+    """One vulnerability from the KEV catalog, cleaned up for our use."""
+
+    cve_id: str
+    vendor_project: str | None
+    product: str | None
+    vulnerability_name: str | None
+    date_added: date | None
+    short_description: str | None
+    required_action: str | None
+    due_date: date | None
+    known_ransomware_use: str | None
+    raw: dict[str, Any] = field(repr=False)  # the untouched original record
+
+
+def fetch_feed(url: str = KEV_URL, timeout: float = 30) -> dict[str, Any]:
+    """Download the KEV feed and return it as a Python dictionary."""
+    response = requests.get(url, timeout=timeout, headers={"User-Agent": USER_AGENT})
+    response.raise_for_status()  # turns HTTP errors (404, 500...) into exceptions
+    return response.json()
+
+
+def _parse_date(value: Any) -> date | None:
+    """Turn '2026-12-03' into a date. Missing or malformed values become None."""
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        log.warning("Unrecognized date value: %r", value)
+        return None
+
+
+def parse_entry(item: dict[str, Any]) -> KevEntry:
+    """Convert one raw KEV record into a KevEntry. Raises KeyError if cveID is missing."""
+    return KevEntry(
+        cve_id=item["cveID"],
+        vendor_project=item.get("vendorProject"),
+        product=item.get("product"),
+        vulnerability_name=item.get("vulnerabilityName"),
+        date_added=_parse_date(item.get("dateAdded")),
+        short_description=item.get("shortDescription"),
+        required_action=item.get("requiredAction"),
+        due_date=_parse_date(item.get("dueDate")),
+        known_ransomware_use=item.get("knownRansomwareCampaignUse"),
+        raw=item,
+    )
+
+
+def parse_feed(feed: dict[str, Any]) -> list[KevEntry]:
+    """Convert the whole feed into KevEntry records, skipping any malformed ones."""
+    if "vulnerabilities" not in feed:
+        raise ValueError("KEV feed has no 'vulnerabilities' list; the format may have changed")
+
+    entries = []
+    for item in feed["vulnerabilities"]:
+        try:
+            entries.append(parse_entry(item))
+        except KeyError:
+            log.warning("Skipping KEV record with no cveID: %r", item)
+    return entries
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+
+    feed = fetch_feed()
+    entries = parse_feed(feed)
+
+    conn = connect()
+    try:
+        new_count = upsert_kev_entries(conn, entries)
+    finally:
+        conn.close()
+
+    week_ago = date.today() - timedelta(days=7)
+    recent = sum(1 for e in entries if e.date_added and e.date_added >= week_ago)
+
+    print(
+        f"CISA KEV catalog version {feed.get('catalogVersion', 'unknown')}: "
+        f"saved {len(entries)} vulnerabilities "
+        f"({new_count} new to our database, {recent} added by CISA in the last 7 days)"
+    )
+
+
+if __name__ == "__main__":
+    main()

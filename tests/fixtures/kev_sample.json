@@ -1,0 +1,48 @@
+{
+  "title": "CISA Catalog of Known Exploited Vulnerabilities",
+  "catalogVersion": "2099.01.01",
+  "dateReleased": "2099-01-01T00:00:00.0000Z",
+  "count": 4,
+  "vulnerabilities": [
+    {
+      "cveID": "CVE-0000-0001",
+      "vendorProject": "ExampleCorp",
+      "product": "Example Router",
+      "vulnerabilityName": "ExampleCorp Example Router Command Injection Vulnerability",
+      "dateAdded": "2099-01-01",
+      "shortDescription": "Sample record for tests: a normal, complete entry.",
+      "requiredAction": "Apply mitigations per vendor instructions.",
+      "dueDate": "2099-01-15",
+      "knownRansomwareCampaignUse": "Unknown",
+      "notes": "https://example.com/advisory-1",
+      "cwes": ["CWE-78"]
+    },
+    {
+      "cveID": "CVE-0000-0002",
+      "vendorProject": "SampleSoft",
+      "product": "Sample Server",
+      "vulnerabilityName": "SampleSoft Sample Server Authentication Bypass",
+      "dateAdded": "2098-12-20",
+      "shortDescription": "Sample record for tests: no due date and an extra unknown field.",
+      "requiredAction": "Apply updates.",
+      "knownRansomwareCampaignUse": "Unknown",
+      "brandNewField": "CISA might add fields like this one day"
+    },
+    {
+      "cveID": "CVE-0000-0003",
+      "vendorProject": "DemoSystems",
+      "product": "Demo VPN",
+      "vulnerabilityName": "DemoSystems Demo VPN Path Traversal",
+      "dateAdded": "not-a-date",
+      "shortDescription": "Sample record for tests: ransomware use known, malformed date.",
+      "requiredAction": "Discontinue use if no patch is available.",
+      "dueDate": "2099-02-01",
+      "knownRansomwareCampaignUse": "Known"
+    },
+    {
+      "vendorProject": "BrokenCo",
+      "product": "Broken Record",
+      "shortDescription": "Sample record for tests: missing cveID, should be skipped."
+    }
+  ]
+}

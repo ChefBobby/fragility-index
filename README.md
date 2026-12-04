@@ -4,7 +4,7 @@ A live monitor of US critical infrastructure. It collects public data on cyber
 incidents, federal contracts, energy and transportation, then uses AI agents to
 score that data into a set of "fragility meters."
 
-> Status: early setup. No collectors or agents have been built yet.
+> Status: early development. First collector (CISA KEV) is working; agents and dashboard are not built yet.
 
 ## How it works
 
@@ -25,6 +25,7 @@ collectors/   storage/    agents/     dashboard/
 ## Planned data areas
 
 - **Cyber incidents:** public advisories and known exploited vulnerabilities
+  - ✅ [CISA Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (`collectors/cisa_kev.py`)
 - **Federal contracts:** infrastructure-related federal spending
 - **Energy:** grid and supply data
 - **Transportation:** disruptions and safety data
@@ -40,12 +41,24 @@ python3 -m venv .venv
 # 2. Turn it on (do this every time you open a new terminal)
 source .venv/bin/activate
 
-# 3. Install the project in editable mode
-pip install -e .
+# 3. Install the project in editable mode, with test tools
+pip install -e ".[dev]"
 
 # 4. Create your local secrets file from the template
 cp .env.example .env
 ```
+
+## Running
+
+```bash
+# Collect CISA's Known Exploited Vulnerabilities into data/fragility.db
+python -m fragility_index.collectors.cisa_kev
+
+# Run the tests (no internet needed)
+pytest
+```
+
+Collectors are safe to re-run: records are updated in place, never duplicated.
 
 ## Project layout
 
