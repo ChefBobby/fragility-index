@@ -1,0 +1,26 @@
+# Virtual environment (recreate it with: python3 -m venv .venv)
+.venv/
+
+# Secrets: never commit real API keys
+.env
+
+# Local data: databases and downloads stay on your machine
+data/*
+!data/.gitkeep
+
+# Python's auto-generated files
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Test and tool caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Editor and OS clutter
+.DS_Store
+.vscode/
+.idea/
