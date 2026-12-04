@@ -9,16 +9,15 @@ Run it with:  python -m fragility_index.collectors.cisa_kev
 from __future__ import annotations
 
 import logging
+import sqlite3
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
-import requests
-
+from fragility_index.collectors.base import CollectResult, Collector, http_get, remember_version
 from fragility_index.storage.database import connect, upsert_kev_entries
 
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
-USER_AGENT = "fragility-index/0.1 (public-data research project)"
 
 log = logging.getLogger(__name__)
 
@@ -37,13 +36,6 @@ class KevEntry:
     due_date: date | None
     known_ransomware_use: str | None
     raw: dict[str, Any] = field(repr=False)  # the untouched original record
-
-
-def fetch_feed(url: str = KEV_URL, timeout: float = 30) -> dict[str, Any]:
-    """Download the KEV feed and return it as a Python dictionary."""
-    response = requests.get(url, timeout=timeout, headers={"User-Agent": USER_AGENT})
-    response.raise_for_status()  # turns HTTP errors (404, 500...) into exceptions
-    return response.json()
 
 
 def _parse_date(value: Any) -> date | None:
@@ -87,26 +79,43 @@ def parse_feed(feed: dict[str, Any]) -> list[KevEntry]:
     return entries
 
 
-def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+def collect(conn: sqlite3.Connection) -> CollectResult:
+    """Fetch the KEV catalog (only if it changed) and save it. Used by the scheduler."""
+    response = http_get(KEV_URL, conn=conn, conditional=True)
+    if response is None:
+        return CollectResult(records=0, new=0, note="catalog unchanged", not_modified=True)
 
-    feed = fetch_feed()
+    feed = response.json()
     entries = parse_feed(feed)
-
-    conn = connect()
-    try:
-        new_count = upsert_kev_entries(conn, entries)
-    finally:
-        conn.close()
+    new_count = upsert_kev_entries(conn, entries)
+    remember_version(conn, KEV_URL, response)  # only after the data is safely saved
 
     week_ago = date.today() - timedelta(days=7)
     recent = sum(1 for e in entries if e.date_added and e.date_added >= week_ago)
-
-    print(
-        f"CISA KEV catalog version {feed.get('catalogVersion', 'unknown')}: "
-        f"saved {len(entries)} vulnerabilities "
-        f"({new_count} new to our database, {recent} added by CISA in the last 7 days)"
+    return CollectResult(
+        records=len(entries),
+        new=new_count,
+        note=f"catalog {feed.get('catalogVersion', '?')}; {recent} added by CISA in last 7 days",
     )
+
+
+COLLECTOR = Collector(
+    name="cisa_kev",
+    description="CISA Known Exploited Vulnerabilities",
+    interval=timedelta(hours=1),
+    collect=collect,
+)
+
+
+def main() -> None:
+    """Run this one collector by hand: python -m fragility_index.collectors.cisa_kev"""
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    conn = connect()
+    try:
+        result = collect(conn)
+    finally:
+        conn.close()
+    print(f"cisa_kev: {result.records} records, {result.new} new. {result.note}")
 
 
 if __name__ == "__main__":

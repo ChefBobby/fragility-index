@@ -1,0 +1,16 @@
+"""The list of every collector. Adding one here is all it takes to schedule it."""
+
+from fragility_index.collectors import cisa_kev
+from fragility_index.collectors.base import Collector
+
+ALL_COLLECTORS: list[Collector] = [
+    cisa_kev.COLLECTOR,
+]
+
+
+def get_collector(name: str) -> Collector:
+    for collector in ALL_COLLECTORS:
+        if collector.name == name:
+            return collector
+    known = ", ".join(c.name for c in ALL_COLLECTORS)
+    raise KeyError(f"No collector named {name!r}. Known collectors: {known}")
