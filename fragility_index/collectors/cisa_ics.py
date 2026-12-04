@@ -36,6 +36,20 @@ CVSS_PATTERNS = [
 SUMMARY_SECTION = re.compile(r"<h2[^>]*>\s*Summary\s*</h2>(.*?)(?:<h2|$)", re.S | re.I)
 FIRST_PARAGRAPH = re.compile(r"<p[^>]*>(.*?)</p>", re.S | re.I)
 CSAF_LINK = re.compile(r'href="([^"]+\.json)"', re.I)
+# e.g. "CRITICAL INFRASTRUCTURE SECTORS: Energy, Water and Wastewater Systems Countries/Areas..."
+SECTORS = re.compile(
+    r"CRITICAL INFRASTRUCTURE SECTORS?\s*:?\s*(.+?)\s*(?:Countries/Areas Deployed|"
+    r"Company Headquarters|Vulnerabilities|$)",
+    re.I,
+)
+
+
+def parse_sectors(text: str) -> list[str]:
+    """The critical infrastructure sectors an advisory lists, e.g. ["Energy", "Water and Wastewater Systems"]."""
+    match = SECTORS.search(text)
+    if not match:
+        return []
+    return [s.strip() for s in match.group(1).split(",") if s.strip()]
 
 
 def html_to_text(fragment: str) -> str:
@@ -90,6 +104,7 @@ def parse_item(item: ET.Element) -> dict[str, Any] | None:
         "cve_ids": json.dumps(sorted(set(CVE_PATTERN.findall(full_text)))),
         "max_cvss": max_cvss(full_text),
         "csaf_url": csaf.group(1) if csaf else None,
+        "sectors": json.dumps(parse_sectors(full_text)),
         "full_text": full_text,
     }
 

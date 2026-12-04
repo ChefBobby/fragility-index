@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable, Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS ics_advisories (
     cve_ids        TEXT,              -- JSON list, e.g. ["CVE-2026-80466"]
     max_cvss       REAL,              -- highest severity score found (0-10), best effort
     csaf_url       TEXT,              -- machine-readable version of the advisory
+    sectors        TEXT,              -- JSON list of critical infrastructure sectors
     full_text      TEXT,              -- whole advisory with HTML removed
     first_seen_at  TEXT NOT NULL,
     last_seen_at   TEXT NOT NULL
@@ -116,6 +117,16 @@ CREATE TABLE IF NOT EXISTS contract_awards (
     psc_description       TEXT,
     base_obligation_date  TEXT,   -- when the contract was originally signed
     last_modified_date    TEXT,   -- most recent change
+    funding_sub_agency    TEXT,   -- who pays (CISA is usually here, not as awarder)
+    def_codes             TEXT,   -- JSON list of funding designation codes
+    is_def_emergency      INTEGER,  -- 1 if a code marks emergency/disaster funding
+    recipient_parent_name TEXT,     -- from the award detail page (subsidiaries)
+    extent_competed       TEXT,     -- detail page, e.g. "C" = not competed
+    other_than_full_and_open TEXT,  -- detail page justification, e.g. "ONE", "URG"
+    national_interest_action TEXT,  -- detail page, e.g. a named disaster response
+    is_noncompetitive     INTEGER,  -- 1 if sole-source / no-bid
+    is_detail_emergency   INTEGER,  -- 1 if urgency or national-interest action
+    details_fetched_at    TEXT,     -- when we read the detail page (NULL = not yet)
     raw_json              TEXT NOT NULL,
     first_seen_at         TEXT NOT NULL,
     last_seen_at          TEXT NOT NULL
@@ -161,9 +172,33 @@ CREATE TABLE IF NOT EXISTS meter_scores (
     fallback_model     TEXT,            -- model that took over after a refusal
     refusal_stop_reason TEXT,           -- why the primary model handed over ("refusal")
     refusal_category   TEXT,            -- policy category, e.g. "cyber" (may be empty)
-    refusal_message    TEXT             -- explanation, when the API provides one
+    refusal_message    TEXT,            -- explanation, when the API provides one
+    cache_read_tokens  INTEGER,         -- prompt tokens served from the cache
+    cache_write_tokens INTEGER          -- prompt tokens written to the cache
 );
 CREATE INDEX IF NOT EXISTS idx_scores_sector ON meter_scores (sector, scored_at);
+-- scored_by values: primary | fallback (a backup model answered) | decay (no model call)
+
+-- Small pieces of state each job keeps between runs (e.g. a meter's bookmark) ----------
+CREATE TABLE IF NOT EXISTS job_state (
+    name        TEXT PRIMARY KEY,   -- e.g. "meter:cyber", "alerts"
+    state_json  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+-- Critical alerts: fixed rules, no AI ----------------------------------------------------
+CREATE TABLE IF NOT EXISTS alerts (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    alert_key    TEXT NOT NULL UNIQUE,  -- one alert per event, e.g. "ics_critical:ICSA-26-335-01"
+    rule         TEXT NOT NULL,         -- ics_critical | national_ground_stop | kev_energy_water
+    sector       TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    details_json TEXT NOT NULL,
+    detected_at  TEXT NOT NULL,
+    status       TEXT NOT NULL,         -- new | baseline (already there on the first run)
+    dashboard    INTEGER NOT NULL       -- 1 = show on the dashboard
+);
+CREATE INDEX IF NOT EXISTS idx_alerts_detected ON alerts (detected_at);
 """
 
 
@@ -181,6 +216,19 @@ MIGRATIONS = [
     ("meter_scores", "refusal_stop_reason", "TEXT"),
     ("meter_scores", "refusal_category", "TEXT"),
     ("meter_scores", "refusal_message", "TEXT"),
+    ("ics_advisories", "sectors", "TEXT"),
+    ("contract_awards", "funding_sub_agency", "TEXT"),
+    ("contract_awards", "def_codes", "TEXT"),
+    ("contract_awards", "is_def_emergency", "INTEGER"),
+    ("contract_awards", "recipient_parent_name", "TEXT"),
+    ("contract_awards", "extent_competed", "TEXT"),
+    ("contract_awards", "other_than_full_and_open", "TEXT"),
+    ("contract_awards", "national_interest_action", "TEXT"),
+    ("contract_awards", "is_noncompetitive", "INTEGER"),
+    ("contract_awards", "is_detail_emergency", "INTEGER"),
+    ("contract_awards", "details_fetched_at", "TEXT"),
+    ("meter_scores", "cache_read_tokens", "INTEGER"),
+    ("meter_scores", "cache_write_tokens", "INTEGER"),
 ]
 
 
@@ -385,3 +433,76 @@ def fallback_counts(conn: sqlite3.Connection) -> dict[str, int]:
             "SELECT sector, COUNT(*) AS n FROM meter_scores WHERE scored_by = 'fallback' GROUP BY sector"
         )
     }
+
+
+def cost_summary(conn: sqlite3.Connection, now: datetime | None = None) -> dict[str, dict[str, Any]]:
+    """Per sector: model spend today and over 7 days, call counts and cache tokens.
+    Decay entries are counted separately; they cost nothing."""
+    now = now or datetime.now(timezone.utc)
+    today = now.date().isoformat()
+    week_ago = (now.date() - timedelta(days=6)).isoformat()  # today plus the 6 days before
+    out: dict[str, dict[str, Any]] = {}
+    for r in conn.execute(
+        """
+        SELECT sector, model,
+               SUM(CASE WHEN substr(scored_at, 1, 10) = ? THEN cost_usd ELSE 0 END) AS today_usd,
+               SUM(CASE WHEN substr(scored_at, 1, 10) = ? AND scored_by != 'decay' THEN 1 ELSE 0 END) AS today_calls,
+               SUM(cost_usd) AS week_usd,
+               SUM(scored_by != 'decay') AS week_calls,
+               SUM(scored_by = 'decay') AS week_decays,
+               SUM(COALESCE(cache_read_tokens, 0)) AS cache_read,
+               SUM(COALESCE(cache_write_tokens, 0)) AS cache_write
+        FROM meter_scores WHERE substr(scored_at, 1, 10) >= ?
+        GROUP BY sector, model
+        """,
+        (today, today, week_ago),
+    ):
+        s = out.setdefault(r["sector"], {"today_usd": 0.0, "today_calls": 0, "week_usd": 0.0,
+                                          "week_calls": 0, "week_decays": 0, "by_model": []})
+        s["today_usd"] += r["today_usd"] or 0
+        s["today_calls"] += r["today_calls"] or 0
+        s["week_usd"] += r["week_usd"] or 0
+        s["week_calls"] += r["week_calls"] or 0
+        s["week_decays"] += r["week_decays"] or 0
+        s["by_model"].append((r["model"], r["cache_read"], r["cache_write"]))
+    return out
+
+
+# --- Job state -------------------------------------------------------------------------
+
+
+def get_state(conn: sqlite3.Connection, name: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT state_json FROM job_state WHERE name = ?", (name,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def save_state(conn: sqlite3.Connection, name: str, state: dict[str, Any]) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO job_state (name, state_json, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT (name) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at",
+            (name, json.dumps(state, sort_keys=True), utc_now()),
+        )
+
+
+# --- Alerts ----------------------------------------------------------------------------
+
+
+def save_alert(conn: sqlite3.Connection, alert: dict[str, Any]) -> bool:
+    """Store an alert unless one with the same key exists. Returns True if it was new."""
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO alerts (alert_key, rule, sector, title, details_json, detected_at, status, dashboard) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (alert_key) DO NOTHING",
+            (alert["alert_key"], alert["rule"], alert["sector"], alert["title"],
+             json.dumps(alert.get("details", {}), sort_keys=True), utc_now(),
+             alert["status"], alert["dashboard"]),
+        )
+    return cur.rowcount == 1
+
+
+def dashboard_alerts(conn: sqlite3.Connection, limit: int = 50) -> list[sqlite3.Row]:
+    """Alerts flagged for the dashboard, newest first."""
+    return conn.execute(
+        "SELECT * FROM alerts WHERE dashboard = 1 ORDER BY detected_at DESC, id DESC LIMIT ?", (limit,)
+    ).fetchall()

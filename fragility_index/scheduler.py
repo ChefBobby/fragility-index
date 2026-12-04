@@ -25,6 +25,7 @@ from fragility_index.collectors.registry import all_jobs, get_collector
 from fragility_index.config import DATA_DIR, LOG_DIR
 from fragility_index.storage.database import (
     connect,
+    cost_summary,
     fallback_counts,
     finish_run,
     last_completed_run,
@@ -148,6 +149,41 @@ def print_status(conn: sqlite3.Connection) -> None:
         print(f"{c.name:<23} {every:>6}  {started:<20} {row['status']:<13} {records:>7} {fb:>9}  {nxt}")
         if row["status"] in ("error", "skipped") and row["message"]:
             print(f"{'':<23}  └─ {row['message'][:110]}")
+    print()
+    print_costs(conn, now)
+
+
+def print_costs(conn: sqlite3.Connection, now: datetime) -> None:
+    """Estimated model spend per meter. Decays are free and counted separately."""
+    from fragility_index.agents.evidence import SECTORS
+    from fragility_index.agents.pricing import cache_savings_usd
+    from fragility_index.agents.scoring import ScoringSettings
+    from fragility_index.storage.database import spend_today_usd
+
+    summary = cost_summary(conn, now)
+    print("SCORING COST (estimated)   TODAY  CALLS     7 DAYS  CALLS  AVG/CALL  DECAYS")
+    totals = {"today_usd": 0.0, "today_calls": 0, "week_usd": 0.0, "week_calls": 0, "week_decays": 0}
+    saved = 0.0
+    for sector in SECTORS:
+        s = summary.get(sector, {"today_usd": 0.0, "today_calls": 0, "week_usd": 0.0,
+                                 "week_calls": 0, "week_decays": 0, "by_model": []})
+        for key in totals:
+            totals[key] += s[key]
+        saved += sum(cache_savings_usd(m, r, w) for m, r, w in s["by_model"])
+        _cost_line(sector, s)
+    _cost_line("total", totals)
+
+    budget = ScoringSettings.from_env().daily_budget_usd
+    spent = spend_today_usd(conn)
+    print(f"Today's budget: ${spent:.2f} of ${budget:.2f} used (${max(budget - spent, 0):.2f} left). "
+          f"Prompt caching saved ~${saved:.3f} over 7 days.")
+
+
+def _cost_line(label: str, s: dict) -> None:
+    avg = f"${s['week_usd'] / s['week_calls']:.3f}" if s["week_calls"] else "-"
+    today, week = f"${s['today_usd']:.2f}", f"${s['week_usd']:.2f}"
+    print(f"  {label:<22} {today:>7} {s["today_calls"]:>6} {week:>10} "
+          f"{s['week_calls']:>6} {avg:>9} {s['week_decays']:>7}")
 
 
 def setup_logging() -> None:

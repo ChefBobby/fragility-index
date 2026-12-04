@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from helpers import mark_sources_fresh
 
 from fragility_index import scheduler
 from fragility_index.agents.assessment import Driver, MeterAssessment
@@ -13,7 +14,7 @@ from fragility_index.agents.index import compute_index
 from fragility_index.agents.scoring import ScoringSettings, fallback_details, score_sector
 from fragility_index.storage.database import connect, fallback_counts, latest_score
 
-SETTINGS = ScoringSettings(model="claude-opus-5-5", effort="medium", interval_hours=3, daily_budget_usd=3.0)
+SETTINGS = ScoringSettings(model="claude-opus-5-5", effort="medium", daily_budget_usd=3.0)
 
 
 @pytest.fixture
@@ -140,14 +141,16 @@ def test_no_fallback_means_no_details():
 
 def test_fallback_score_counts_at_full_weight_in_the_index(conn):
     score_sector(conn, "cyber", client=fallback_client(score=70), settings=SETTINGS)
+    mark_sources_fresh(conn)
     index = compute_index(conn, now=datetime.now(timezone.utc))
     assert index["sectors"]["cyber"]["score"] == 70
-    assert index["score"] == 70  # the only fresh sector, counted in full
+    assert index["score"] == 70  # the only scored sector, counted in full
 
 
 def test_fallback_and_primary_scores_weigh_the_same(conn):
     score_sector(conn, "cyber", client=fallback_client(score=60), settings=SETTINGS)
     score_sector(conn, "energy", client=FakeClient(score=60), settings=SETTINGS)
+    mark_sources_fresh(conn)
     assert compute_index(conn)["score"] == 60
 
 

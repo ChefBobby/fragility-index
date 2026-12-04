@@ -1,0 +1,33 @@
+# Vendors whose products run power grids or water systems. A new actively exploited
+# vulnerability (CISA KEV) from any of them raises a critical alert.
+# One name per line; matching ignores case and also catches longer names
+# (e.g. "Siemens" matches "Siemens Energy"). Lines starting with # are ignored.
+#
+# Vendors named in CISA industrial advisories for the Energy or Water sectors are
+# added automatically; this list covers major ones even before such an advisory.
+ABB
+AVEVA
+Badger Meter
+Delta Electronics
+Eaton
+Emerson
+GE Vernova
+General Electric
+Hitachi Energy
+Honeywell
+Inductive Automation
+Itron
+Johnson Controls
+Landis+Gyr
+Mitsubishi Electric
+Moxa
+OSIsoft
+Phoenix Contact
+Rockwell Automation
+Schneider Electric
+Schweitzer Engineering Laboratories
+Siemens
+Sensus
+WAGO
+Xylem
+Yokogawa

@@ -1,15 +1,17 @@
-"""Scoring agents: Claude reads a sector's evidence and returns a 0-100 meter reading.
+"""Scoring agents: Claude reads what's new for a sector and returns a 0-100 meter reading.
 
-Each sector is a scheduled job, like a collector. One run:
-  1. builds the evidence and its fingerprint
-  2. stops if the evidence hasn't changed since the last score    (free)
-  3. skips if no Anthropic credentials are configured             (free)
-  4. skips if today's spending cap is reached                     (free)
-  5. asks Claude, with a server-side fallback in case of a refusal
-  6. checks the answer against the evidence, then saves it
+Each sector is a scheduled job that checks every 15 minutes. One run:
+  1. builds a snapshot of the sector in plain code and compares it with the
+     meter's bookmark (what it saw at its last score)                  (free)
+  2. nothing meaningful changed: maybe apply quiet-day decay, then stop  (free)
+  3. skips if no Anthropic credentials are configured                    (free)
+  4. skips if today's spending cap is reached                            (free)
+  5. asks Claude about the new items only, with the fixed instructions
+     cached and a server-side fallback in case of a refusal
+  6. checks the answer, saves it with its cost, and moves the bookmark
 
 Settings (in .env, all optional): SCORING_MODEL, SCORING_EFFORT,
-SCORING_INTERVAL_HOURS, SCORING_DAILY_BUDGET_USD.
+SCORING_DAILY_BUDGET_USD, DECAY_QUIET_HOURS, DECAY_FRACTION, DECAY_RESTING_SCORE.
 
 Run one by hand:  python -m fragility_index.scheduler --only score_cyber
 """
@@ -21,19 +23,34 @@ import logging
 import os
 import sqlite3
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import anthropic
 
 from fragility_index.agents.assessment import MeterAssessment, check_assessment, level_for
-from fragility_index.agents.evidence import BUILDERS, build_evidence, collect_refs, evidence_hash
+from fragility_index.agents.evidence import (
+    SECTORS,
+    Snapshot,
+    build_evidence,
+    build_snapshot,
+    collect_refs,
+    diff,
+    evidence_hash,
+)
 from fragility_index.agents.pricing import estimate_cost_usd
 from fragility_index.agents.prompts import SYSTEM_PROMPT, build_user_message
 from fragility_index.collectors.base import CollectResult, Collector, SkipRun
 from fragility_index.config import get_float_setting, get_setting
-from fragility_index.storage.database import latest_score, save_score, spend_today_usd, utc_now
+from fragility_index.storage.database import (
+    get_state,
+    latest_score,
+    save_score,
+    save_state,
+    spend_today_usd,
+    utc_now,
+)
 
 log = logging.getLogger(__name__)
 
@@ -41,22 +58,31 @@ log = logging.getLogger(__name__)
 # which can trip one), the API re-runs it on a model Anthropic picks for that case.
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 MAX_TOKENS = 16000
+CHECK_EVERY = timedelta(minutes=15)  # a free check; the model is only called on a change
+
+# The fixed instructions, marked for caching. A cached prefix is reused by any call
+# that starts within 5 minutes of the last one (meters scored in the same tick).
+CACHED_SYSTEM = [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}]
 
 
 @dataclass(frozen=True)
 class ScoringSettings:
     model: str
     effort: str
-    interval_hours: float
     daily_budget_usd: float
+    decay_quiet_hours: float = 24.0
+    decay_fraction: float = 0.25
+    decay_resting_score: int = 10
 
     @classmethod
     def from_env(cls) -> ScoringSettings:
         return cls(
             model=get_setting("SCORING_MODEL", "claude-opus-5-5"),
             effort=get_setting("SCORING_EFFORT", "medium"),
-            interval_hours=get_float_setting("SCORING_INTERVAL_HOURS", 3.0),
             daily_budget_usd=get_float_setting("SCORING_DAILY_BUDGET_USD", 3.00),
+            decay_quiet_hours=get_float_setting("DECAY_QUIET_HOURS", 24.0),
+            decay_fraction=get_float_setting("DECAY_FRACTION", 0.25),
+            decay_resting_score=int(get_float_setting("DECAY_RESTING_SCORE", 10)),
         )
 
 
@@ -107,20 +133,88 @@ def fallback_details(response: Any) -> dict[str, Any] | None:
     }
 
 
+def decayed_score(score: int, settings: ScoringSettings) -> int:
+    """Ease a score part of the way back toward the resting level."""
+    rest = settings.decay_resting_score
+    if score <= rest:
+        return score
+    eased = round(score - settings.decay_fraction * (score - rest))
+    # Always move at least one point, or rounding would leave e.g. 12 stuck at 12.
+    return max(rest, min(score - 1, eased))
+
+
+def maybe_decay(
+    conn: sqlite3.Connection,
+    snapshot: Snapshot,
+    previous: sqlite3.Row | None,
+    settings: ScoringSettings,
+    now: datetime,
+) -> tuple[CollectResult | None, str]:
+    """On a quiet day, ease the score toward normal in plain code. Returns (result, reason)."""
+    if previous is None:
+        return None, "no score yet"
+    quiet = now - datetime.fromisoformat(previous["scored_at"])
+    if quiet < timedelta(hours=settings.decay_quiet_hours):
+        return None, "quiet for less than a day"
+    if snapshot.ongoing:
+        return None, "condition still ongoing, so no decay"
+    new_score = decayed_score(previous["score"], settings)
+    if new_score == previous["score"]:
+        return None, "already at resting level"
+
+    level = level_for(new_score)
+    hours = quiet.total_seconds() / 3600
+    save_score(conn, {
+        "sector": snapshot.sector,
+        "scored_at": now.isoformat(timespec="seconds"),
+        "score": new_score,
+        "level": level,
+        "headline": f"Quiet for {hours:.0f} hours: easing from {previous['score']} toward normal",
+        "explanation": (
+            f"No new evidence for {hours:.0f} hours and no ongoing condition, so the score eased "
+            f"{settings.decay_fraction:.0%} of the way from {previous['score']} toward the resting level of "
+            f"{settings.decay_resting_score}. Previous assessment: {previous['headline']}"
+        ),
+        "confidence": previous["confidence"],
+        "drivers_json": "[]",
+        "data_gaps_json": "[]",
+        "warnings_json": "[]",
+        "evidence_json": json.dumps({"decay_from": previous["score"], "recent_activity": snapshot.summary}),
+        "evidence_hash": previous["evidence_hash"],
+        "model": "none",
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cost_usd": 0.0,
+        "scored_by": "decay",
+    })
+    log.info("score_%s: quiet-day decay %d -> %d (no model call)", snapshot.sector, previous["score"], new_score)
+    note = f"decayed {previous['score']} -> {new_score} ({level}) after {hours:.0f}h quiet, no model call"
+    return CollectResult(records=1, new=1, note=note), "decayed"
+
+
 def score_sector(
     conn: sqlite3.Connection,
     sector: str,
     *,
     client: Any = None,
     settings: ScoringSettings | None = None,
+    now: datetime | None = None,
 ) -> CollectResult:
     settings = settings or ScoringSettings.from_env()
-    evidence = build_evidence(conn, sector)
-    fingerprint = evidence_hash(evidence)
+    now = now or datetime.now(timezone.utc)
+    today: date = now.date()
 
+    snapshot = build_snapshot(conn, sector, today)
+    state = get_state(conn, f"meter:{sector}")
+    bookmark = set(state["keys"]) if state else None
+    changes = diff(snapshot, bookmark, today)
     previous = latest_score(conn, sector)
-    if previous is not None and previous["evidence_hash"] == fingerprint:
-        return CollectResult(records=0, new=0, note="evidence unchanged", not_modified=True)
+
+    if not changes.any:
+        decayed, reason = maybe_decay(conn, snapshot, previous, settings, now)
+        if decayed:
+            return decayed
+        return CollectResult(records=0, new=0, note=f"no new evidence ({reason})", not_modified=True)
 
     if client is None and not has_credentials():
         raise SkipRun("no Anthropic credentials (set ANTHROPIC_API_KEY in .env or run `ant auth login`)")
@@ -129,12 +223,13 @@ def score_sector(
     if spent >= settings.daily_budget_usd:
         raise SkipRun(f"daily budget reached (${spent:.2f} of ${settings.daily_budget_usd:.2f})")
 
+    evidence = build_evidence(conn, snapshot, changes, today)
     client = client or anthropic.Anthropic()
     try:
         response = client.beta.messages.parse(
             model=settings.model,
             max_tokens=MAX_TOKENS,
-            system=SYSTEM_PROMPT,
+            system=CACHED_SYSTEM,
             messages=[{
                 "role": "user",
                 "content": build_user_message(sector, evidence, dict(previous) if previous else None),
@@ -166,6 +261,11 @@ def score_sector(
         estimate_cost_usd(settings.model, response.usage),
         estimate_cost_usd(served_model, response.usage),
     )
+    usage = response.usage
+    input_tokens = getattr(usage, "input_tokens", 0) or 0
+    output_tokens = getattr(usage, "output_tokens", 0) or 0
+    cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
+    cache_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
     level = level_for(assessment.score)
 
     save_score(conn, {
@@ -180,10 +280,12 @@ def score_sector(
         "data_gaps_json": json.dumps(assessment.data_gaps),
         "warnings_json": json.dumps(warnings),
         "evidence_json": json.dumps(evidence, sort_keys=True),
-        "evidence_hash": fingerprint,
+        "evidence_hash": evidence_hash(evidence),
         "model": served_model,
-        "input_tokens": getattr(response.usage, "input_tokens", None),
-        "output_tokens": getattr(response.usage, "output_tokens", None),
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_read_tokens": cache_read,
+        "cache_write_tokens": cache_write,
         "cost_usd": cost,
         # A fallback score counts at full weight; it is labeled, never discounted.
         "scored_by": "fallback" if fallback else "primary",
@@ -192,6 +294,15 @@ def score_sector(
         "refusal_category": fallback["refusal_category"] if fallback else None,
         "refusal_message": fallback["refusal_message"] if fallback else None,
     })
+    # Move the bookmark only after a score is saved, so a failed call is retried.
+    save_state(conn, f"meter:{sector}", {"keys": sorted(snapshot.items)})
+
+    log.info(
+        "score_%s: cost $%.4f (model %s; tokens: %d input, %d output, %d cache read, %d cache write; "
+        "%d new, %d ended)",
+        sector, cost, served_model, input_tokens, output_tokens, cache_read, cache_write,
+        len(changes.added), len(changes.removed),
+    )
     if fallback:
         log.warning(
             "score_%s: primary %s refused (stop reason: %s, category: %s); scored by fallback %s",
@@ -210,13 +321,12 @@ def score_sector(
 
 
 def make_scorer(sector: str) -> Collector:
-    settings = ScoringSettings.from_env()
     return Collector(
         name=f"score_{sector}",
-        description=f"AI scoring agent for the {sector.replace('_', ' ')} meter",
-        interval=timedelta(hours=settings.interval_hours),
+        description=f"AI scoring agent for the {sector.replace('_', ' ')} meter (runs on new evidence)",
+        interval=CHECK_EVERY,
         collect=lambda conn: score_sector(conn, sector),
     )
 
 
-ALL_SCORERS: list[Collector] = [make_scorer(sector) for sector in BUILDERS]
+ALL_SCORERS: list[Collector] = [make_scorer(sector) for sector in SECTORS]

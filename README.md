@@ -63,11 +63,52 @@ Claude judges it.**
 Score bands: 0-19 normal, 20-39 guarded, 40-59 elevated, 60-79 high, 80-100 severe.
 The band label is computed from the number in code, so they can't disagree.
 
-**Fragility Index** (`agents/index.py`): half the average of fresh sector scores plus
-half the worst one. Scores older than 12 hours are reported as stale, not counted.
+**Fragility Index** (`agents/index.py`): half the average of the sector scores plus
+half the worst one. A meter whose data sources have stopped updating (no successful
+check in 3 of their intervals) is reported as stale and not counted. A quiet meter
+with an old score still counts: scores only change when evidence does.
+
+**How scoring keeps costs down** (`agents/evidence.py`, `agents/scoring.py`)
+- *Event-driven.* Every 15 minutes each meter does a free check in plain code: it
+  compares what it sees now with its bookmark (what it saw at its last score). Claude
+  is called only when something meaningful changed:
+  - cyber: a new known exploited vulnerability or ICS advisory
+  - federal response: a new contract that passes the filters below
+  - transportation: an airport's disruption starts or ends, or a delay crosses
+    30 / 60 / 120 minutes (restricted closures are ignored)
+  - energy: national demand vs. forecast moves into a new 2.5-point band, or the
+    number of operators 15%+ off forecast crosses 12 / 16 / 20 (6-11 is normal noise)
+- *Only what's new.* Each call sends just the new items, the previous score, and a
+  two-line recent-activity summary written by code.
+- *Pre-filters* (`filters.py`). Contracts must be worth $1M+ unless they are
+  emergency (emergency/disaster funding code, urgency justification or a national
+  interest action), sole-source/no-bid, or awarded to Palantir, Constellis or Amentum
+  (also matched through the parent company). Homeland Security is limited to CISA,
+  FEMA, Coast Guard and TSA; CISA is found through the *funding* office, because
+  DHS's procurement office signs its contracts. ICS advisories are sent as title,
+  sectors, severity and CVE numbers only.
+- *Prompt caching.* The fixed instructions (~1,100 tokens, all four sector guides)
+  are one cached system prompt shared by every meter. Cache tokens are logged, so
+  the savings are visible.
+- *Quiet-day decay, no model.* After 24 hours with no new evidence, a meter eases
+  25% of the way back toward 10 (at least one point), saved with `scored_by = decay`
+  and $0 cost. It does not decay while a condition is ongoing: an active ground stop,
+  ground delay program, full closure or 30+ minute delay; national demand 2.5%+ off
+  forecast or 12+ operators off; an actively exploited ICS flaw published in the last
+  7 days; or an emergency contract signed in the last 7 days.
+- *Cost tracking.* Every call logs its cost and token counts (input, output, cache
+  read, cache write); `scheduler --status` shows spend per meter today and over 7
+  days, calls, average cost per call, decays, budget left and cache savings.
+
+**Critical alerts, no AI** (`agents/alerts.py`). Every 15 minutes, fixed rules check for:
+an ICS advisory with severity 9.0+; an explicit national ground stop, or ground stops
+at 10+ airports across 3+ FAA regions; and a new KEV entry from an energy or water
+vendor (the list in `config/energy_water_vendors.txt`, which you can edit, plus any
+vendor named in an Energy or Water ICS advisory). Alerts are stored once in the
+`alerts` table, logged as `CRITICAL ALERT`, and flagged for the dashboard. On its first
+run the job records existing matches as a starting point instead of alerting on them.
 
 **Safeguards**
-- Runs only when the evidence changed since the last score.
 - Daily spending cap; scoring pauses for the day once it is reached.
 - Server-side refusal fallback: if a safety filter declines (cyber data can trip one),
   the request is re-run on a fallback model instead of failing. Fallback scores count
@@ -91,8 +132,15 @@ credentials, scoring jobs are recorded as skipped and spend nothing.
 |---------|---------|---------|
 | `SCORING_MODEL` | `claude-opus-5-5` | e.g. `claude-sonnet-5-5` costs about half |
 | `SCORING_EFFORT` | `medium` | `low` / `medium` / `high` / `xhigh` / `max` |
-| `SCORING_INTERVAL_HOURS` | `3` | how often each meter is re-scored |
 | `SCORING_DAILY_BUDGET_USD` | `3.00` | daily cap on estimated scoring spend |
+| `CONTRACT_MIN_USD` | `1000000` | contracts below this reach the model only if flagged |
+| `CONTRACT_WATCHED_RECIPIENTS` | `PALANTIR,CONSTELLIS,AMENTUM` | pass at any value |
+| `FAA_DELAY_BANDS_MIN` | `30,60,120` | delay bands that count as a change |
+| `ENERGY_NATIONAL_BAND_PCT` | `2.5` | national demand band width, in percent |
+| `ENERGY_OPERATOR_BANDS` | `12,16,20` | operator-count bands that count as a change |
+| `DECAY_QUIET_HOURS` | `24` | quiet time before a meter decays |
+| `DECAY_FRACTION` | `0.25` | share of the distance to the resting level per decay |
+| `DECAY_RESTING_SCORE` | `10` | where decay heads |
 
 ## Setup
 
@@ -132,7 +180,7 @@ during sleep run on wake.
 ### By hand
 
 ```bash
-python -m fragility_index.scheduler --status            # when each job last ran
+python -m fragility_index.scheduler --status            # last runs, fallbacks and scoring cost
 python -m fragility_index.scheduler                     # run whatever is due
 python -m fragility_index.scheduler --all               # run everything now
 python -m fragility_index.scheduler --only faa_status   # run one job (e.g. score_cyber)

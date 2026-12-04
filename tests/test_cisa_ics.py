@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from fragility_index.collectors.cisa_ics import html_to_text, max_cvss, parse_feed
+from fragility_index.collectors.cisa_ics import html_to_text, max_cvss, parse_feed, parse_sectors
 from fragility_index.storage.database import connect, upsert_rows
 
 FIXTURE = Path(__file__).parent / "fixtures" / "ics_sample.xml"
@@ -73,3 +73,17 @@ def test_saving_twice_creates_no_duplicates(tmp_path, rows):
 )
 def test_max_cvss_formats(text, expected):
     assert max_cvss(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("CRITICAL INFRASTRUCTURE SECTORS: Energy, Water and Wastewater Systems Countries/Areas Deployed: Worldwide",
+         ["Energy", "Water and Wastewater Systems"]),
+        ("Critical Infrastructure Sector: Commercial Facilities Company Headquarters Location: Denmark",
+         ["Commercial Facilities"]),
+        ("no sector line here", []),
+    ],
+)
+def test_parse_sectors(text, expected):
+    assert parse_sectors(text) == expected

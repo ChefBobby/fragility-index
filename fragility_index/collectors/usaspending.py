@@ -24,10 +24,19 @@ from collections.abc import Callable
 from datetime import date, timedelta
 from typing import Any
 
-from fragility_index.collectors.base import CollectResult, Collector, http_post_json
+from fragility_index.collectors.base import CollectResult, Collector, http_get, http_post_json
+from fragility_index.filters import contract_min_usd, in_agency_scope
 from fragility_index.storage.database import connect, upsert_rows, utc_now
 
 SEARCH_URL = "https://api.usaspending.gov/api/v2/search/spending_by_award/"
+DETAIL_URL = "https://api.usaspending.gov/api/v2/awards/{key}/"
+DEF_CODES_URL = "https://api.usaspending.gov/api/v2/references/def_codes/"
+MAX_DETAILS_PER_RUN = 200  # detail pages are one request each; cap per run
+NOT_EMERGENCY_CODES = {"Q", "9"}  # "not designated" / "not related" (their titles mention emergency)
+# extent_competed codes meaning the work was not competed
+# B not available for competition, C not competed, G not competed under simplified
+# acquisition, NDO non-competitive delivery order
+NONCOMPETITIVE_EXTENT = {"B", "C", "G", "NDO"}
 
 AGENCIES = [
     "Department of Homeland Security",
@@ -52,6 +61,8 @@ FIELDS = [
     "PSC",
     "Base Obligation Date",
     "Last Modified Date",
+    "Funding Sub Agency",
+    "def_codes",
 ]
 
 log = logging.getLogger(__name__)
@@ -97,7 +108,20 @@ def _code(value: Any, part: str) -> str | None:
     return value.get(part) if isinstance(value, dict) else None
 
 
-def parse_award(item: dict[str, Any]) -> dict[str, Any] | None:
+def fetch_emergency_codes(get_json: Callable[[str], Any] | None = None) -> set[str]:
+    """Funding codes whose official title marks emergency or disaster money."""
+    get_json = get_json or (lambda url: http_get(url).json())
+    codes = get_json(DEF_CODES_URL).get("codes", [])
+    return {
+        c["code"]
+        for c in codes
+        if c.get("code") not in NOT_EMERGENCY_CODES
+        and any(word in f"{c.get('title') or ''} {c.get('disaster') or ''}".lower()
+                for word in ("emergency", "disaster"))
+    }
+
+
+def parse_award(item: dict[str, Any], emergency_codes: set[str] = frozenset()) -> dict[str, Any] | None:
     key = item.get("generated_internal_id")
     if not key:
         log.warning("Skipping award with no generated_internal_id: %r", item.get("Award ID"))
@@ -118,29 +142,93 @@ def parse_award(item: dict[str, Any]) -> dict[str, Any] | None:
         "psc_description": _code(item.get("PSC"), "description"),
         "base_obligation_date": item.get("Base Obligation Date"),
         "last_modified_date": item.get("Last Modified Date"),
+        "funding_sub_agency": item.get("Funding Sub Agency"),
+        "def_codes": json.dumps(item.get("def_codes") or []),
+        "is_def_emergency": int(bool(set(item.get("def_codes") or []) & emergency_codes)),
         "raw_json": json.dumps(item, sort_keys=True),
     }
+
+
+def parse_detail(detail: dict[str, Any]) -> dict[str, Any]:
+    """Pull competition and parent-company facts from an award's detail page."""
+    contract = detail.get("latest_transaction_contract_data") or {}
+    extent = contract.get("extent_competed")
+    justification = contract.get("other_than_full_and_open")
+    nia = contract.get("national_interest_action")
+    has_nia = bool(nia) and str(nia).upper() not in ("NONE", "N")
+    return {
+        "recipient_parent_name": (detail.get("recipient") or {}).get("parent_recipient_name"),
+        "extent_competed": extent,
+        "other_than_full_and_open": justification,
+        "national_interest_action": nia,
+        # Not competed, or a written justification for skipping full competition
+        "is_noncompetitive": int(extent in NONCOMPETITIVE_EXTENT or bool(justification)),
+        # "URG" = unusual and compelling urgency; NIA = declared national-interest action
+        "is_detail_emergency": int(justification == "URG" or has_nia),
+    }
+
+
+def enrich_small_awards(
+    conn: sqlite3.Connection,
+    since: date,
+    get_json: Callable[[str], Any] | None = None,
+    pause: float = 0.25,
+) -> int:
+    """Read detail pages only where they can change the outcome: new, in-scope awards
+    under the dollar minimum (larger ones pass regardless). Returns how many were read."""
+    get_json = get_json or (lambda url: http_get(url).json())
+    candidates = [
+        r for r in conn.execute(
+            "SELECT award_key, awarding_agency, awarding_sub_agency, funding_sub_agency "
+            "FROM contract_awards WHERE details_fetched_at IS NULL AND base_obligation_date >= ? "
+            "AND (award_amount IS NULL OR award_amount < ?)",
+            (since.isoformat(), contract_min_usd()),
+        )
+        if in_agency_scope(r["awarding_agency"], r["awarding_sub_agency"], r["funding_sub_agency"])
+    ][:MAX_DETAILS_PER_RUN]
+
+    read = 0
+    for row in candidates:
+        try:
+            facts = parse_detail(get_json(DETAIL_URL.format(key=row["award_key"])))
+        except Exception as exc:  # one bad page shouldn't stop the rest; retried next run
+            log.warning("Could not read details for %s: %s", row["award_key"], exc)
+            continue
+        with conn:
+            conn.execute(
+                "UPDATE contract_awards SET recipient_parent_name = ?, extent_competed = ?, "
+                "other_than_full_and_open = ?, national_interest_action = ?, is_noncompetitive = ?, "
+                "is_detail_emergency = ?, details_fetched_at = ? WHERE award_key = ?",
+                (facts["recipient_parent_name"], facts["extent_competed"],
+                 facts["other_than_full_and_open"], facts["national_interest_action"],
+                 facts["is_noncompetitive"], facts["is_detail_emergency"], utc_now(), row["award_key"]),
+            )
+        read += 1
+        time.sleep(pause)
+    return read
 
 
 def collect(conn: sqlite3.Connection) -> CollectResult:
     end = date.today()
     start = end - timedelta(days=WINDOW_DAYS)
+    emergency_codes = fetch_emergency_codes()
     awards, truncated = fetch_awards(start, end)
 
     now = utc_now()
     rows = []
     for item in awards:
-        row = parse_award(item)
+        row = parse_award(item, emergency_codes)
         if row:
             rows.append({**row, "first_seen_at": now, "last_seen_at": now})
     # The same award can appear on two pages if data shifts mid-fetch; keep one copy.
     rows = list({r["award_key"]: r for r in rows}.values())
 
     new_count = upsert_rows(conn, "contract_awards", rows, key=["award_key"])
+    details_read = enrich_small_awards(conn, start)
     signed_recently = sum(
         1 for r in rows if r["base_obligation_date"] and r["base_obligation_date"] >= start.isoformat()
     )
-    note = f"{signed_recently} newly signed since {start}"
+    note = f"{signed_recently} newly signed since {start}; {details_read} detail pages read"
     if truncated:
         note += f"; TRUNCATED at {MAX_PAGES} pages"
     return CollectResult(records=len(rows), new=new_count, note=note)

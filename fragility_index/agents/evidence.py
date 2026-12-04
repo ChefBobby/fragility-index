@@ -1,9 +1,19 @@
-"""Evidence builders: turn raw collector tables into a compact summary per sector.
+"""Evidence: what each meter looks like right now, and what changed since its last score.
 
-The scoring model only ever sees what these functions return, so this is where the
-data quirks are handled and where cost is controlled (fixed caps on list sizes).
-Every notable item carries a `ref` id; the model must cite refs, and the scorer
-checks each cited ref really exists here.
+All plain code, no AI. For each sector a *snapshot* lists the current items, each
+under a stable key, plus a two-line summary of recent activity and whether a
+condition is still ongoing. Comparing the snapshot's keys with the meter's
+*bookmark* (the keys it saw at its last score) tells us whether anything new
+arrived, and only those new items go to the model.
+
+Two kinds of sector:
+- "stream" (cyber, federal response): items arrive and pile up. New keys count;
+  keys that age out of the window don't.
+- "state" (transportation, energy): items describe the current condition. A key
+  appearing OR disappearing counts, e.g. a ground stop starting or ending.
+
+Every item carries a `ref` id; the model must cite refs, and the scorer checks
+each cited ref really exists in what it was sent.
 """
 
 from __future__ import annotations
@@ -12,13 +22,20 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-MAX_ITEMS = 20  # cap on any list of notable items
-TEXT_LIMIT = 280  # cap on any free-text field, in characters
+from fragility_index.config import get_float_setting, get_setting
+from fragility_index.filters import contract_min_usd, contract_passes, exception_reasons, ics_sectors
 
-# Collectors each sector depends on, for the freshness report.
+MAX_ITEMS = 20  # cap on any list sent to the model
+TEXT_LIMIT = 200  # cap on any free-text field, in characters
+MAX_CVES = 15  # cap on CVE numbers listed per advisory
+WINDOW_DAYS = 30  # stream items stay in the bookmark this long
+FIRST_RUN_DAYS = 7  # a meter's first score treats this many days as "new"
+
+# Collectors each sector depends on: for the freshness report and the stale check.
 SECTOR_SOURCES = {
     "cyber": ["cisa_kev", "cisa_ics"],
     "transportation": ["faa_status"],
@@ -33,97 +50,114 @@ def _clip(text: str | None, limit: int = TEXT_LIMIT) -> str | None:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _freshness(conn: sqlite3.Connection, sector: str) -> dict[str, Any]:
-    """When each source last ran successfully, so the model can spot stale data."""
-    out = {}
-    for name in SECTOR_SOURCES[sector]:
-        row = conn.execute(
-            "SELECT MAX(started_at) FROM collector_runs "
-            "WHERE collector = ? AND status IN ('success', 'not_modified')",
-            (name,),
-        ).fetchone()
-        out[name] = row[0]
-    return out
+def _number_list(name: str, default: str) -> list[float]:
+    return sorted(float(x) for x in get_setting(name, default).split(",") if x.strip())
 
 
-# --- Cyber -------------------------------------------------------------------------
+def _band(value: float, edges: list[float]) -> int:
+    """Which band a value falls in: 0 below the first edge, 1 after it, and so on."""
+    return sum(value >= edge for edge in edges)
 
 
-def cyber_evidence(conn: sqlite3.Connection, today: date) -> dict[str, Any]:
-    d7, d30, d90 = (today - timedelta(days=n) for n in (7, 30, 90))
+@dataclass
+class Snapshot:
+    sector: str
+    kind: str  # "stream" or "state"
+    items: dict[str, dict[str, Any]]  # stable key -> compact item for the model
+    summary: list[str]  # two plain-language lines of recent activity
+    ongoing: bool  # a condition is still active, so the meter must not decay
+    item_dates: dict[str, str] = field(default_factory=dict)  # stream key -> ISO date
 
-    def kev_count(since: date, until: date | None = None, ransomware: bool = False) -> int:
-        sql = "SELECT COUNT(*) FROM kev_vulnerabilities WHERE date_added >= ?"
-        args: list[Any] = [since.isoformat()]
-        if until:
-            sql += " AND date_added < ?"
-            args.append(until.isoformat())
-        if ransomware:
-            sql += " AND known_ransomware_use = 'Known'"
-        return conn.execute(sql, args).fetchone()[0]
 
-    # Baseline: the average week over the 12 weeks before the current one.
-    baseline_weekly = round(kev_count(d90, d7) / 11.9, 1)
+@dataclass
+class Changes:
+    added: list[str]
+    removed: list[str]
+    first: bool  # the meter has never been scored
 
-    recent_kev = [
-        {
-            "ref": f"kev:{r['cve_id']}",
+    @property
+    def any(self) -> bool:
+        return self.first or bool(self.added or self.removed)
+
+
+def diff(snapshot: Snapshot, bookmark: set[str] | None, today: date) -> Changes:
+    """What changed between the meter's bookmark and this snapshot."""
+    if bookmark is None:
+        if snapshot.kind == "stream":
+            since = (today - timedelta(days=FIRST_RUN_DAYS)).isoformat()
+            added = [k for k in snapshot.items if snapshot.item_dates.get(k, "") >= since]
+        else:
+            added = list(snapshot.items)
+        return Changes(added=added, removed=[], first=True)
+    added = [k for k in snapshot.items if k not in bookmark]
+    removed = sorted(bookmark - set(snapshot.items)) if snapshot.kind == "state" else []
+    return Changes(added=added, removed=removed, first=False)
+
+
+# --- Cyber ---------------------------------------------------------------------------
+
+
+def cyber_snapshot(conn: sqlite3.Connection, today: date) -> Snapshot:
+    d7, d30, d90 = ((today - timedelta(days=n)).isoformat() for n in (7, 30, 90))
+    items: dict[str, dict[str, Any]] = {}
+    dates: dict[str, str] = {}
+
+    for r in conn.execute(
+        "SELECT * FROM kev_vulnerabilities WHERE date_added >= ? ORDER BY date_added DESC", (d30,)
+    ):
+        key = f"kev:{r['cve_id']}"
+        items[key] = {
+            "ref": key,
             "vendor": r["vendor_project"],
             "product": r["product"],
             "name": _clip(r["vulnerability_name"], 140),
             "date_added": r["date_added"],
             "ransomware_use": r["known_ransomware_use"],
         }
-        for r in conn.execute(
-            "SELECT * FROM kev_vulnerabilities WHERE date_added >= ? "
-            "ORDER BY date_added DESC, cve_id LIMIT ?",
-            (d30.isoformat(), MAX_ITEMS),
-        )
-    ]
+        dates[key] = r["date_added"] or ""
 
-    kev_ids = {r[0] for r in conn.execute("SELECT cve_id FROM kev_vulnerabilities")}
-    recent_ics = []
+    kev_ids = {row[0] for row in conn.execute("SELECT cve_id FROM kev_vulnerabilities")}
+    exploited_ics = exploited_ics_7 = 0
     for r in conn.execute(
-        "SELECT * FROM ics_advisories WHERE published_at >= ? "
-        "ORDER BY max_cvss DESC NULLS LAST, published_at DESC LIMIT ?",
-        (d30.isoformat(), MAX_ITEMS),
+        "SELECT * FROM ics_advisories WHERE published_at >= ? ORDER BY published_at DESC", (d30,)
     ):
         cves = json.loads(r["cve_ids"] or "[]")
-        recent_ics.append({
-            "ref": f"ics:{r['advisory_id']}",
+        exploited = bool(set(cves) & kev_ids)
+        exploited_ics += exploited
+        exploited_ics_7 += exploited and (r["published_at"] or "")[:10] >= d7
+        key = f"ics:{r['advisory_id']}"
+        # Advisories go to the model as title, sectors, severity and CVE numbers only.
+        items[key] = {
+            "ref": key,
             "title": r["title"],
-            "published": (r["published_at"] or "")[:10] or None,
-            "max_cvss": r["max_cvss"],
-            "summary": _clip(r["summary"]),
-            "cve_count": len(cves),
-            # A flaw in industrial equipment that is ALSO being actively exploited
-            "cves_also_actively_exploited": sorted(set(cves) & kev_ids),
-        })
+            "sectors": ics_sectors(dict(r)),
+            "severity_cvss": r["max_cvss"],
+            "cves": cves[:MAX_CVES] + ([f"(+{len(cves) - MAX_CVES} more)"] if len(cves) > MAX_CVES else []),
+        }
+        dates[key] = (r["published_at"] or "")[:10]
 
-    def ics_count(since: date, min_cvss: float | None = None) -> int:
-        sql = "SELECT COUNT(*) FROM ics_advisories WHERE published_at >= ?"
-        args: list[Any] = [since.isoformat()]
-        if min_cvss is not None:
-            sql += " AND max_cvss >= ?"
-            args.append(min_cvss)
+    def count(sql: str, *args: Any) -> int:
         return conn.execute(sql, args).fetchone()[0]
 
-    return {
-        "known_exploited_vulnerabilities": {
-            "added_last_7_days": kev_count(d7),
-            "added_last_30_days": kev_count(d30),
-            "baseline_added_per_week": baseline_weekly,
-            "ransomware_linked_added_last_30_days": kev_count(d30, ransomware=True),
-            "recent": recent_kev,
-        },
-        "industrial_control_system_advisories": {
-            "published_last_7_days": ics_count(d7),
-            "published_last_30_days": ics_count(d30),
-            "critical_cvss_9_plus_last_30_days": ics_count(d30, 9.0),
-            "most_severe_recent": recent_ics,
-            "note": "Our ICS history only covers the ~30 advisories in CISA's current feed.",
-        },
-    }
+    kev_7 = count("SELECT COUNT(*) FROM kev_vulnerabilities WHERE date_added >= ?", d7)
+    ransomware_7 = count(
+        "SELECT COUNT(*) FROM kev_vulnerabilities WHERE date_added >= ? AND known_ransomware_use = 'Known'", d7
+    )
+    baseline = count(
+        "SELECT COUNT(*) FROM kev_vulnerabilities WHERE date_added >= ? AND date_added < ?", d90, d7
+    ) / 11.9
+    ics_30 = count("SELECT COUNT(*) FROM ics_advisories WHERE published_at >= ?", d30)
+    critical_30 = count("SELECT COUNT(*) FROM ics_advisories WHERE published_at >= ? AND max_cvss >= 9", d30)
+    summary = [
+        f"Last 7 days: {kev_7} actively exploited vulnerabilities added (normal week ≈ {baseline:.0f}), "
+        f"{ransomware_7} linked to ransomware.",
+        f"Last 30 days: {ics_30} industrial control system advisories, {critical_30} at severity 9.0+, "
+        f"{exploited_ics} with flaws also being actively exploited.",
+    ]
+    # A newly published industrial-equipment flaw under active attack is an ongoing
+    # condition. Only the last 7 days count: one shared flaw often appears in many
+    # advisories, which would otherwise block decay for a month.
+    return Snapshot("cyber", "stream", items, summary, ongoing=exploited_ics_7 > 0, item_dates=dates)
 
 
 # --- Transportation ------------------------------------------------------------------
@@ -134,209 +168,257 @@ def _closure_kind(reason: str | None) -> str:
     return "restricted" if reason and "CLSD TO" in reason.upper() else "full"
 
 
-def transportation_evidence(conn: sqlite3.Connection, today: date) -> dict[str, Any]:
+def delay_bands() -> list[float]:
+    return _number_list("FAA_DELAY_BANDS_MIN", "30,60,120")
+
+
+def _delay_label(minutes: int | None, edges: list[float]) -> str:
+    if minutes is None:
+        return "active"
+    band = _band(minutes, edges)
+    if band == 0:
+        return f"under {edges[0]:g} min"
+    upper = f"-{edges[band] - 1:g}" if band < len(edges) else "+"
+    return f"{edges[band - 1]:g}{upper} min"
+
+
+def transportation_snapshot(conn: sqlite3.Connection, today: date) -> Snapshot:
     latest = conn.execute("SELECT * FROM faa_snapshots ORDER BY id DESC LIMIT 1").fetchone()
-    if latest is None:
-        return {"latest_snapshot": None, "note": "No FAA snapshots collected yet."}
+    edges = delay_bands()
+    items: dict[str, dict[str, Any]] = {}
+    ongoing = False
+    if latest is not None:
+        for e in conn.execute("SELECT * FROM faa_events WHERE snapshot_id = ?", (latest["id"],)):
+            is_closure = e["event_type"] == "Airport Closures"
+            if is_closure and _closure_kind(e["reason"]) == "restricted":
+                continue  # routine: bars only certain aircraft
+            delay = e["max_delay_minutes"] or e["avg_delay_minutes"]
+            label = _delay_label(delay, edges)
+            # The key changes only when an airport appears, disappears or crosses a band.
+            key = f"{e['event_type']}|{e['airport']}|{label}"
+            item = {"ref": f"faa:{e['id']}", "type": e["event_type"], "airport": e["airport"],
+                    "delay_band": label, "reason": _clip(e["reason"], 120)}
+            for column in ("avg_delay_minutes", "max_delay_minutes", "trend"):
+                if e[column] is not None:
+                    item[column] = e[column]
+            items[key] = item
+            routine_delay = delay is not None and _band(delay, edges) == 0 and not is_closure
+            ongoing = ongoing or not routine_delay
 
-    events = []
-    for e in conn.execute(
-        "SELECT * FROM faa_events WHERE snapshot_id = ? ORDER BY event_type, airport",
-        (latest["id"],),
-    ):
-        item = {
-            "ref": f"faa:{e['id']}",
-            "type": e["event_type"],
-            "airport": e["airport"],
-            "reason": _clip(e["reason"], 160),
-        }
-        for key in ("direction", "avg_delay_minutes", "max_delay_minutes", "trend"):
-            if e[key] is not None:
-                item[key] = e[key]
-        if e["event_type"] == "Airport Closures":
-            item["closure_kind"] = _closure_kind(e["reason"])
-        events.append(item)
-
-    # Disruptions first; long-standing restricted closures are mostly routine.
-    events.sort(key=lambda x: (x.get("closure_kind") == "restricted", -(x.get("max_delay_minutes") or 0)))
-
-    # Hour-by-hour history for the last 24 hours (worst snapshot in each hour).
     since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-    hourly = [
-        dict(r)
-        for r in conn.execute(
-            """
-            SELECT substr(s.fetched_at, 1, 13) AS hour_utc,
-                   COALESCE(MAX(stops), 0) AS ground_stops,
-                   COALESCE(MAX(gdps), 0) AS ground_delay_programs,
-                   COALESCE(MAX(delays), 0) AS general_delays,
-                   MAX(worst) AS max_delay_minutes
-            -- LEFT JOIN keeps "all clear" snapshots (no events) as zeros
-            FROM faa_snapshots s LEFT JOIN (
-                SELECT snapshot_id,
-                       SUM(event_type LIKE 'Ground Stop%') AS stops,
-                       SUM(event_type = 'Ground Delay Programs') AS gdps,
-                       SUM(event_type LIKE 'General%') AS delays,
-                       MAX(max_delay_minutes) AS worst
-                FROM faa_events GROUP BY snapshot_id
-            ) c ON c.snapshot_id = s.id
-            WHERE s.fetched_at >= ?
-            GROUP BY hour_utc ORDER BY hour_utc
-            """,
-            (since,),
-        )
+    day = conn.execute(
+        """
+        SELECT COUNT(DISTINCT CASE WHEN e.event_type LIKE 'Ground Stop%' THEN e.airport END),
+               COUNT(DISTINCT CASE WHEN e.event_type = 'Ground Delay Programs' THEN e.airport END),
+               MAX(e.max_delay_minutes)
+        FROM faa_snapshots s JOIN faa_events e ON e.snapshot_id = s.id WHERE s.fetched_at >= ?
+        """,
+        (since,),
+    ).fetchone()
+    summary = [
+        f"Last 24 hours: ground stops at {day[0]} airports, ground delay programs at {day[1]}, "
+        f"longest delay {day[2] or 0} min.",
+        f"Right now: {len(items)} active disruptions (restricted closures ignored)"
+        + ("." if latest is not None else "; no FAA snapshot collected yet."),
     ]
-    history_hours = conn.execute(
-        "SELECT (julianday(MAX(fetched_at)) - julianday(MIN(fetched_at))) * 24 FROM faa_snapshots"
-    ).fetchone()[0] or 0
-
-    return {
-        "latest_snapshot": {
-            "faa_update_time": latest["faa_update_time"],
-            "event_count": latest["event_count"],
-            "events": events[:MAX_ITEMS],
-        },
-        "last_24_hours_by_hour": hourly,
-        "history_available_hours": round(history_hours, 1),
-    }
+    return Snapshot("transportation", "state", items, summary, ongoing=ongoing)
 
 
-# --- Energy ----------------------------------------------------------------------------
+# --- Energy --------------------------------------------------------------------------
 
 
-def energy_evidence(conn: sqlite3.Connection, today: date) -> dict[str, Any]:
+def national_band_pct() -> float:
+    return get_float_setting("ENERGY_NATIONAL_BAND_PCT", 2.5)
+
+
+def operator_bands() -> list[float]:
+    """Bands for how many operators are 15%+ off forecast. 6-11 is the normal
+    background of reporting quirks (measured Dec 2026), so bands start above it."""
+    return _number_list("ENERGY_OPERATOR_BANDS", "12,16,20")
+
+
+def energy_snapshot(conn: sqlite3.Connection, today: date) -> Snapshot:
     periods = [
-        r[0]
-        for r in conn.execute(
-            "SELECT DISTINCT period FROM eia_grid_hourly WHERE series_type = 'D' "
-            "ORDER BY period DESC LIMIT 8"
+        r[0] for r in conn.execute(
+            "SELECT DISTINCT period FROM eia_grid_hourly WHERE series_type = 'D' ORDER BY period DESC LIMIT 8"
         )
     ]
     if len(periods) < 3:
-        return {"note": "Not enough EIA data collected yet."}
+        return Snapshot("energy", "state", {}, ["Not enough EIA data collected yet.", ""], ongoing=False)
 
     # The newest two hours are often incomplete, so judge the 6 hours before them.
     window = periods[2:8]
-    placeholders = ", ".join("?" for _ in window)
+    marks = ", ".join("?" for _ in window)
     rows = conn.execute(
         f"""
-        SELECT d.period, d.respondent, d.respondent_name, d.value AS actual, f.value AS forecast
+        SELECT d.respondent, d.respondent_name, SUM(d.value) AS actual, SUM(f.value) AS forecast,
+               COUNT(*) AS hours
         FROM eia_grid_hourly d
-        JOIN eia_grid_hourly f ON f.period = d.period AND f.respondent = d.respondent
-                              AND f.series_type = 'DF'
-        WHERE d.series_type = 'D' AND d.period IN ({placeholders})
+        JOIN eia_grid_hourly f ON f.period = d.period AND f.respondent = d.respondent AND f.series_type = 'DF'
+        WHERE d.series_type = 'D' AND d.period IN ({marks}) AND d.value IS NOT NULL AND f.value > 0
+        GROUP BY d.respondent
         """,
         window,
     ).fetchall()
-
-    complete = [r for r in rows if r["actual"] is not None and r["forecast"]]
-    deviations = sorted(
+    total_actual = sum(r["actual"] for r in rows)
+    total_forecast = sum(r["forecast"] for r in rows)
+    national = round(100 * (total_actual - total_forecast) / total_forecast, 1) if total_forecast else 0.0
+    off = sorted(
         (
             {
-                "ref": f"eia:{r['respondent']}:{r['period']}",
+                "ref": f"eia:{r['respondent']}:{window[-1]}/{window[0]}",
                 "operator": _clip(r["respondent_name"], 80),
-                "hour_utc": r["period"],
-                "actual_mwh": round(r["actual"]),
-                "forecast_mwh": round(r["forecast"]),
                 "pct_vs_forecast": round(100 * (r["actual"] - r["forecast"]) / r["forecast"], 1),
             }
-            for r in complete
+            for r in rows
         ),
         key=lambda x: -abs(x["pct_vs_forecast"]),
     )
-    total_actual = sum(r["actual"] for r in complete)
-    total_forecast = sum(r["forecast"] for r in complete)
-    operators = {r["respondent"] for r in rows}
-    reporting = {r["respondent"] for r in complete}
+    off = [o for o in off if abs(o["pct_vs_forecast"]) >= 15]
 
-    return {
-        "hours_judged_utc": [window[-1], window[0]],
-        "excluded_newest_hours": periods[:2],
-        "national_pct_vs_forecast": (
-            round(100 * (total_actual - total_forecast) / total_forecast, 1) if total_forecast else None
-        ),
-        "operators_total": len(operators),
-        "operators_with_complete_data": len(reporting),
-        "operator_hours_off_forecast_by_15pct_or_more": sum(
-            1 for d in deviations if abs(d["pct_vs_forecast"]) >= 15
-        ),
-        "largest_deviations": deviations[:MAX_ITEMS],
-        "caution": "Large single-operator deviations are often reporting problems, not real "
-                   "demand changes. Broad, same-direction deviations are more meaningful.",
-    }
-
-
-# --- Federal response --------------------------------------------------------------------
-
-
-def federal_response_evidence(conn: sqlite3.Connection, today: date) -> dict[str, Any]:
-    since = (today - timedelta(days=7)).isoformat()
-    by_agency = [
-        dict(r)
-        for r in conn.execute(
-            """
-            SELECT awarding_agency AS agency, awarding_sub_agency AS sub_agency,
-                   COUNT(*) AS new_awards, ROUND(COALESCE(SUM(award_amount), 0)) AS total_value_usd
-            FROM contract_awards WHERE base_obligation_date >= ?
-            GROUP BY 1, 2 ORDER BY total_value_usd DESC LIMIT ?
-            """,
-            (since, MAX_ITEMS),
-        )
-    ]
-    largest = [
-        {
-            "ref": f"award:{r['award_key']}",
-            "sub_agency": r["awarding_sub_agency"],
-            "recipient": r["recipient_name"],
-            "value_usd": round(r["award_amount"]) if r["award_amount"] is not None else None,
-            "signed": r["base_obligation_date"],
-            "industry": _clip(r["naics_description"], 80),
-            "description": _clip(r["description"], 200),
-        }
-        for r in conn.execute(
-            "SELECT * FROM contract_awards WHERE base_obligation_date >= ? "
-            "ORDER BY award_amount DESC NULLS LAST LIMIT ?",
-            (since, MAX_ITEMS),
-        )
-    ]
-    history_days = conn.execute(
-        "SELECT julianday('now') - julianday(MIN(first_seen_at)) FROM contract_awards"
-    ).fetchone()[0] or 0
-    return {
-        "newly_signed_last_7_days": {
-            "count": sum(a["new_awards"] for a in by_agency),
-            "by_agency": by_agency,
-            "largest": largest,
+    step = national_band_pct()
+    nat_band = int(national // step) if national >= 0 else -int(-national // step)
+    op_band = _band(len(off), operator_bands())
+    hours = f"{window[-1]} to {window[0]} UTC"
+    items = {
+        f"national_band:{nat_band}": {
+            "ref": f"eia:national:{window[-1]}/{window[0]}",
+            "hours_judged": hours,
+            "national_pct_vs_forecast": national,
+            "band": f"{nat_band * step:+g}% to {(nat_band + (1 if nat_band >= 0 else -1)) * step:+g}%"
+            if nat_band else f"within ±{step:g}%",
         },
-        "history_available_days": round(history_days, 1),
-        "note": "Values are lifetime contract values. Agencies covered: DHS, Energy, "
-                "Transportation. Not every DHS award relates to critical infrastructure.",
+        f"operators_off_band:{op_band}": {
+            "ref": f"eia:operators:{window[-1]}/{window[0]}",
+            "hours_judged": hours,
+            "operators_15pct_off_forecast": len(off),
+            "operators_reporting": len(rows),
+            "largest": off[:10],
+        },
     }
+    lows_highs = conn.execute(
+        """
+        SELECT d.period, 100.0 * (SUM(d.value) - SUM(f.value)) / SUM(f.value)
+        FROM eia_grid_hourly d JOIN eia_grid_hourly f
+          ON f.period = d.period AND f.respondent = d.respondent AND f.series_type = 'DF'
+        WHERE d.series_type = 'D' AND d.value IS NOT NULL AND f.value > 0 AND d.period <= ?
+        GROUP BY d.period ORDER BY d.period DESC LIMIT 24
+        """,
+        (window[0],),
+    ).fetchall()
+    pcts = [row[1] for row in lows_highs if row[1] is not None]
+    summary = [
+        f"Latest complete hours ({hours}): national demand {national:+.1f}% vs forecast; "
+        f"{len(off)} of {len(rows)} operators 15%+ off forecast.",
+        f"Last 24 complete hours: national demand ranged {min(pcts):+.1f}% to {max(pcts):+.1f}% vs forecast."
+        if pcts else "Last 24 complete hours: not enough data.",
+    ]
+    ongoing = abs(national) >= step or len(off) >= operator_bands()[0]
+    return Snapshot("energy", "state", items, summary, ongoing=ongoing)
 
 
-# --- Shared ------------------------------------------------------------------------------
+# --- Federal response ----------------------------------------------------------------
 
-BUILDERS: dict[str, Callable[[sqlite3.Connection, date], dict[str, Any]]] = {
-    "cyber": cyber_evidence,
-    "transportation": transportation_evidence,
-    "energy": energy_evidence,
-    "federal_response": federal_response_evidence,
+
+def federal_response_snapshot(conn: sqlite3.Connection, today: date) -> Snapshot:
+    d7, d30 = ((today - timedelta(days=n)).isoformat() for n in (7, 30))
+    items: dict[str, dict[str, Any]] = {}
+    dates: dict[str, str] = {}
+    emergency_7 = noncompetitive_7 = watched_7 = value_7 = count_7 = 0
+    for r in conn.execute(
+        "SELECT * FROM contract_awards WHERE base_obligation_date >= ? ORDER BY award_amount DESC", (d30,)
+    ):
+        row = dict(r)
+        if not contract_passes(row):
+            continue
+        reasons = exception_reasons(row)
+        key = f"award:{row['award_key']}"
+        items[key] = {
+            "ref": key,
+            "agency": row["awarding_agency"],
+            "sub_agency": row["awarding_sub_agency"],
+            "funded_by": row["funding_sub_agency"],
+            "recipient": row["recipient_name"],
+            "value_usd": round(row["award_amount"]) if row["award_amount"] is not None else None,
+            "signed": row["base_obligation_date"],
+            "industry": _clip(row["naics_description"], 80),
+            "description": _clip(row["description"]),
+            "flags": reasons,
+        }
+        dates[key] = row["base_obligation_date"] or ""
+        if dates[key] >= d7:
+            count_7 += 1
+            value_7 += row["award_amount"] or 0
+            emergency_7 += "emergency" in reasons
+            noncompetitive_7 += "sole-source/no-bid" in reasons
+            watched_7 += "watched recipient" in reasons
+
+    summary = [
+        f"Last 7 days: {count_7} contracts passed the filters (${value_7 / 1e6:,.1f}M lifetime value): "
+        f"{emergency_7} emergency, {noncompetitive_7} sole-source/no-bid, {watched_7} to watched recipients.",
+        f"Last 30 days: {len(items)} contracts passed (filters: ${contract_min_usd() / 1e6:g}M+ or an "
+        "exception flag; DHS limited to CISA, FEMA, Coast Guard and TSA).",
+    ]
+    return Snapshot("federal_response", "stream", items, summary, ongoing=emergency_7 > 0, item_dates=dates)
+
+
+# --- Shared --------------------------------------------------------------------------
+
+SNAPSHOTS: dict[str, Callable[[sqlite3.Connection, date], Snapshot]] = {
+    "cyber": cyber_snapshot,
+    "transportation": transportation_snapshot,
+    "energy": energy_snapshot,
+    "federal_response": federal_response_snapshot,
 }
+SECTORS = list(SNAPSHOTS)
 
 
-def build_evidence(conn: sqlite3.Connection, sector: str, today: date | None = None) -> dict[str, Any]:
-    today = today or datetime.now(timezone.utc).date()
+def build_snapshot(conn: sqlite3.Connection, sector: str, today: date | None = None) -> Snapshot:
+    return SNAPSHOTS[sector](conn, today or datetime.now(timezone.utc).date())
+
+
+def freshness(conn: sqlite3.Connection, sector: str) -> dict[str, str | None]:
+    """When each source last ran successfully."""
     return {
-        "sector": sector,
-        "as_of_date": today.isoformat(),
-        "source_last_updated_utc": _freshness(conn, sector),
-        "data": BUILDERS[sector](conn, today),
+        name: conn.execute(
+            "SELECT MAX(started_at) FROM collector_runs WHERE collector = ? "
+            "AND status IN ('success', 'not_modified')",
+            (name,),
+        ).fetchone()[0]
+        for name in SECTOR_SOURCES[sector]
     }
+
+
+def build_evidence(
+    conn: sqlite3.Connection, snapshot: Snapshot, changes: Changes, today: date | None = None
+) -> dict[str, Any]:
+    """The message body for the model: only what's new, plus the two-line summary."""
+    today = today or datetime.now(timezone.utc).date()
+    new_items = [snapshot.items[k] for k in changes.added]
+    evidence: dict[str, Any] = {
+        "sector": snapshot.sector,
+        "as_of_date": today.isoformat(),
+        "first_assessment": changes.first,
+        "recent_activity": snapshot.summary,
+        "new_since_last_score": new_items[:MAX_ITEMS],
+        "new_since_last_score_total": len(new_items),
+        "source_last_updated_utc": freshness(conn, snapshot.sector),
+    }
+    if snapshot.kind == "state":
+        evidence["ended_since_last_score"] = [_describe_key(k) for k in changes.removed][:MAX_ITEMS]
+    return evidence
+
+
+def _describe_key(key: str) -> dict[str, str]:
+    """Turn an ended item's key back into something readable (its event row is gone)."""
+    parts = key.split("|")
+    if len(parts) == 3:
+        return {"type": parts[0], "airport": parts[1], "delay_band": parts[2]}
+    return {"was": key}
 
 
 def evidence_hash(evidence: dict[str, Any]) -> str:
-    """Fingerprint of the evidence. Ignores freshness timestamps, which change every
-    collector run even when the data itself doesn't."""
+    """Fingerprint of the evidence, stored with each score. Ignores freshness timestamps."""
     stable = {k: v for k, v in evidence.items() if k != "source_last_updated_utc"}
     return hashlib.sha256(json.dumps(stable, sort_keys=True).encode()).hexdigest()
 
