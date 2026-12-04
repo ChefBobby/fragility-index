@@ -93,7 +93,12 @@ def test_api_key_never_appears_in_error_messages(monkeypatch):
     assert caught.value.__cause__ is None and caught.value.__suppress_context__
 
 
-@pytest.mark.parametrize("reported", ["0", "-5", 0])
-def test_zero_or_negative_demand_means_not_reported(reported):
-    # Otherwise an unreported hour would look like a total blackout.
+@pytest.mark.parametrize("reported", ["-5", -0.1])
+def test_negative_demand_means_not_reported(reported):
     assert parse_row(eia_row("2099-01-01T08", "PSCO", "D", reported))["value"] is None
+
+
+@pytest.mark.parametrize("reported", ["0", 0])
+def test_zero_demand_is_kept_so_it_can_be_flagged(reported):
+    # Usually "not reported yet", possibly a real collapse: the energy meter decides.
+    assert parse_row(eia_row("2099-01-01T08", "PSCO", "D", reported))["value"] == 0.0

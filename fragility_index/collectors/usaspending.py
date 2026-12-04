@@ -181,7 +181,8 @@ def enrich_small_awards(
         r for r in conn.execute(
             "SELECT award_key, awarding_agency, awarding_sub_agency, funding_sub_agency "
             "FROM contract_awards WHERE details_fetched_at IS NULL AND base_obligation_date >= ? "
-            "AND (award_amount IS NULL OR award_amount < ?)",
+            "AND (award_amount IS NULL OR award_amount < ?) "
+            "ORDER BY base_obligation_date DESC",  # newest first, so the cap never delays them
             (since.isoformat(), contract_min_usd()),
         )
         if in_agency_scope(r["awarding_agency"], r["awarding_sub_agency"], r["funding_sub_agency"])

@@ -100,10 +100,11 @@ def parse_row(item: dict[str, Any]) -> dict[str, Any] | None:
     if not (item.get("period") and item.get("respondent") and item.get("type")):
         return None
     value = _to_float(item.get("value"))
-    # A grid serving customers never has zero demand. EIA shows 0 when an operator
-    # hasn't reported an hour yet (common for the newest hour) or reports patchily.
-    # Storing 0 would look like a total blackout, so record it as unknown instead.
-    if value is not None and value <= 0:
+    # Negative demand is impossible, so it is recorded as unknown. A reported 0 is
+    # kept: usually it means the operator hasn't reported the hour yet, but it could
+    # be a real collapse. In the newest (provisional) hours a 0 raises a flag; in
+    # confirmed hours the scoring math treats it as a reporting gap.
+    if value is not None and value < 0:
         value = None
     return {
         "period": item["period"],

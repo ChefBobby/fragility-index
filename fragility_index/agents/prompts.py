@@ -72,6 +72,10 @@ day-ahead forecast, judged over the latest complete hours.
 across many operators suggest real grid stress (e.g. extreme weather).
 - Large deviations at one or two operators while the national figure is near forecast \
 are usually reporting or forecast errors. Treat them as data gaps, not as stress.
+- `provisional_hours` are EIA's newest hours, which are often revised, and its open \
+flags are drops seen only in those hours. They are context: never move the score \
+because of them alone. You may mention them as something being watched. A drop marked \
+CONFIRMED by a named independent source counts fully.
 
 FEDERAL RESPONSE: new federal contracts from Homeland Security, Energy and Transportation.
 - Contracts are pre-filtered: worth $1M+ (or the configured minimum), or flagged as \

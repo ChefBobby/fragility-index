@@ -13,12 +13,13 @@ ALL_COLLECTORS: list[Collector] = [
 
 
 def all_jobs() -> list[Collector]:
-    """Collectors first, then the rule-based alerts, then the scoring agents, so each
-    tick alerts on and scores the freshest data."""
+    """Collectors first, then the rule-based alerts and provisional flags, then the
+    scoring agents, so each tick flags and scores the freshest data."""
     from fragility_index.agents.alerts import ALERTS_JOB  # imported here to avoid a cycle
+    from fragility_index.agents.provisional import PROVISIONAL_JOB
     from fragility_index.agents.scoring import ALL_SCORERS
 
-    return ALL_COLLECTORS + [ALERTS_JOB] + ALL_SCORERS
+    return ALL_COLLECTORS + [ALERTS_JOB, PROVISIONAL_JOB] + ALL_SCORERS
 
 
 def get_collector(name: str) -> Collector:

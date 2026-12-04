@@ -38,7 +38,7 @@ All sources are public. Each collector runs automatically on its own schedule.
 
 - **FAA "closures"** are often partial (e.g. closed only to private planes) and can last months. Read the reason text.
 - **USAspending `award_amount`** is a contract's lifetime value. Old contracts reappear when modified; use `base_obligation_date` to find new awards.
-- **EIA's newest hour** is often incomplete. Unreported demand is stored as empty (not 0), and figures a few hours old are more reliable.
+- **EIA's newest hours** are often incomplete and later revised. A reported 0 is kept (it usually means "not reported yet" but could be a real collapse); the energy meter treats the newest hours as provisional and flags drops in them rather than scoring them.
 
 ## AI scoring
 
@@ -57,7 +57,7 @@ Claude judges it.**
 |-------|------------|
 | `cyber` | KEV + ICS advisories, incl. ICS flaws that are also actively exploited |
 | `transportation` | FAA snapshots and 24-hour history |
-| `energy` | EIA actual demand vs. forecast (newest, incomplete hours excluded) |
+| `energy` | EIA actual demand vs. forecast (confirmed hours scored; newest hours shown and flagged as provisional) |
 | `federal_response` | Newly signed DHS / Energy / Transportation contracts |
 
 Score bands: 0-19 normal, 20-39 guarded, 40-59 elevated, 60-79 high, 80-100 severe.
@@ -76,8 +76,9 @@ with an old score still counts: scores only change when evidence does.
   - federal response: a new contract that passes the filters below
   - transportation: an airport's disruption starts or ends, or a delay crosses
     30 / 60 / 120 minutes (restricted closures are ignored)
-  - energy: national demand vs. forecast moves into a new 2.5-point band, or the
-    number of operators 15%+ off forecast crosses 12 / 16 / 20 (6-11 is normal noise)
+  - energy: national demand vs. forecast (confirmed hours) moves into a new 2.5-point
+    band, the number of operators 15%+ off forecast crosses 12 / 16 / 20 (6-11 is
+    normal noise), or a provisional drop is confirmed
 - *Only what's new.* Each call sends just the new items, the previous score, and a
   two-line recent-activity summary written by code.
 - *Pre-filters* (`filters.py`). Contracts must be worth $1M+ unless they are
@@ -94,11 +95,25 @@ with an old score still counts: scores only change when evidence does.
   25% of the way back toward 10 (at least one point), saved with `scored_by = decay`
   and $0 cost. It does not decay while a condition is ongoing: an active ground stop,
   ground delay program, full closure or 30+ minute delay; national demand 2.5%+ off
-  forecast or 12+ operators off; an actively exploited ICS flaw published in the last
+  forecast or 12+ operators off, or a provisional drop flag open; an actively exploited ICS flaw published in the last
   7 days; or an emergency contract signed in the last 7 days.
 - *Cost tracking.* Every call logs its cost and token counts (input, output, cache
   read, cache write); `scheduler --status` shows spend per meter today and over 7
   days, calls, average cost per call, decays, budget left and cache savings.
+
+**Provisional energy hours** (`agents/provisional.py`). EIA's newest 2 hours are often
+revised. They are included, sent to Claude labeled *provisional*, and shown, but they
+never move the energy meter on their own; the meter is judged on the confirmed hours
+before them. A drop in a provisional hour is flagged immediately (logged as
+`PROVISIONAL FLAG`, stored in `provisional_flags`, shown on the dashboard as
+*flagged, not scored*): national demand 2.5%+ below forecast and below the confirmed
+hours; one operator 20%+ below forecast that wasn't already that far off; or an
+operator reporting zero. Open flags pause decay. Each flag is then checked against the
+confirmation layer (outage trackers, Cloudflare Radar; `CONFIRMERS`, empty until those
+sources are built): if confirmed, it counts in the meter right away. Otherwise, once
+EIA has revised the hour, the flag is marked *revised away* or *persisted* (now
+ordinary confirmed data); a zero that stays zero expires after 24 hours. `--status`
+counts how often each flag type fires and how it ends, for tuning the thresholds.
 
 **Critical alerts, no AI** (`agents/alerts.py`). Every 15 minutes, fixed rules check for:
 an ICS advisory with severity 9.0+; an explicit national ground stop, or ground stops
@@ -138,6 +153,9 @@ credentials, scoring jobs are recorded as skipped and spend nothing.
 | `FAA_DELAY_BANDS_MIN` | `30,60,120` | delay bands that count as a change |
 | `ENERGY_NATIONAL_BAND_PCT` | `2.5` | national demand band width, in percent |
 | `ENERGY_OPERATOR_BANDS` | `12,16,20` | operator-count bands that count as a change |
+| `EIA_PROVISIONAL_HOURS` | `2` | newest EIA hours treated as provisional |
+| `PROVISIONAL_NATIONAL_DROP_PCT` | `2.5` | provisional national drop that raises a flag |
+| `PROVISIONAL_OPERATOR_DROP_PCT` | `20` | provisional single-operator drop that raises a flag |
 | `DECAY_QUIET_HOURS` | `24` | quiet time before a meter decays |
 | `DECAY_FRACTION` | `0.25` | share of the distance to the resting level per decay |
 | `DECAY_RESTING_SCORE` | `10` | where decay heads |

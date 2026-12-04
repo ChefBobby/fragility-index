@@ -26,6 +26,13 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from fragility_index.agents.provisional import (
+    confirmed_national_pct,
+    confirmed_operator_pcts,
+    hour_figures,
+    national_pct,
+    split_periods,
+)
 from fragility_index.config import get_float_setting, get_setting
 from fragility_index.filters import contract_min_usd, contract_passes, exception_reasons, ics_sectors
 
@@ -67,6 +74,10 @@ class Snapshot:
     summary: list[str]  # two plain-language lines of recent activity
     ongoing: bool  # a condition is still active, so the meter must not decay
     item_dates: dict[str, str] = field(default_factory=dict)  # stream key -> ISO date
+    # Sent to the model with every call but never counted as a change (e.g. provisional hours).
+    context: dict[str, Any] = field(default_factory=dict)
+    # Order for new items when more than MAX_ITEMS arrive at once (default: as listed).
+    rank: Callable[[dict[str, Any]], Any] | None = None
 
 
 @dataclass
@@ -238,40 +249,19 @@ def operator_bands() -> list[float]:
 
 
 def energy_snapshot(conn: sqlite3.Connection, today: date) -> Snapshot:
-    periods = [
-        r[0] for r in conn.execute(
-            "SELECT DISTINCT period FROM eia_grid_hourly WHERE series_type = 'D' ORDER BY period DESC LIMIT 8"
-        )
-    ]
-    if len(periods) < 3:
+    provisional, window = split_periods(conn)
+    if len(window) < 1:
         return Snapshot("energy", "state", {}, ["Not enough EIA data collected yet.", ""], ongoing=False)
 
-    # The newest two hours are often incomplete, so judge the 6 hours before them.
-    window = periods[2:8]
-    marks = ", ".join("?" for _ in window)
-    rows = conn.execute(
-        f"""
-        SELECT d.respondent, d.respondent_name, SUM(d.value) AS actual, SUM(f.value) AS forecast,
-               COUNT(*) AS hours
-        FROM eia_grid_hourly d
-        JOIN eia_grid_hourly f ON f.period = d.period AND f.respondent = d.respondent AND f.series_type = 'DF'
-        WHERE d.series_type = 'D' AND d.period IN ({marks}) AND d.value IS NOT NULL AND f.value > 0
-        GROUP BY d.respondent
-        """,
-        window,
-    ).fetchall()
-    total_actual = sum(r["actual"] for r in rows)
-    total_forecast = sum(r["forecast"] for r in rows)
-    national = round(100 * (total_actual - total_forecast) / total_forecast, 1) if total_forecast else 0.0
+    # The meter is judged on confirmed hours. EIA's newest hours are provisional:
+    # shown and flagged (agents/provisional.py), but they can't move the meter alone.
+    by_operator = confirmed_operator_pcts(conn, window)
+    names = dict(conn.execute(
+        "SELECT respondent, MAX(respondent_name) FROM eia_grid_hourly GROUP BY respondent").fetchall())
+    national = confirmed_national_pct(conn, window) or 0.0
     off = sorted(
-        (
-            {
-                "ref": f"eia:{r['respondent']}:{window[-1]}/{window[0]}",
-                "operator": _clip(r["respondent_name"], 80),
-                "pct_vs_forecast": round(100 * (r["actual"] - r["forecast"]) / r["forecast"], 1),
-            }
-            for r in rows
-        ),
+        ({"ref": f"eia:{code}:{window[-1]}/{window[0]}", "operator": _clip(names.get(code), 80),
+          "pct_vs_forecast": value} for code, value in by_operator.items()),
         key=lambda x: -abs(x["pct_vs_forecast"]),
     )
     off = [o for o in off if abs(o["pct_vs_forecast"]) >= 15]
@@ -280,7 +270,7 @@ def energy_snapshot(conn: sqlite3.Connection, today: date) -> Snapshot:
     nat_band = int(national // step) if national >= 0 else -int(-national // step)
     op_band = _band(len(off), operator_bands())
     hours = f"{window[-1]} to {window[0]} UTC"
-    items = {
+    items: dict[str, dict[str, Any]] = {
         f"national_band:{nat_band}": {
             "ref": f"eia:national:{window[-1]}/{window[0]}",
             "hours_judged": hours,
@@ -292,29 +282,70 @@ def energy_snapshot(conn: sqlite3.Connection, today: date) -> Snapshot:
             "ref": f"eia:operators:{window[-1]}/{window[0]}",
             "hours_judged": hours,
             "operators_15pct_off_forecast": len(off),
-            "operators_reporting": len(rows),
+            "operators_reporting": len(by_operator),
             "largest": off[:10],
         },
     }
+
+    # A provisional drop that an independent source confirmed counts right away.
+    oldest = window[-1]
+    for f in conn.execute(
+        "SELECT * FROM provisional_flags WHERE sector = 'energy' AND status = 'confirmed' AND period >= ?",
+        (oldest,),
+    ):
+        items[f"confirmed_drop:{f['flag_key']}"] = {
+            "ref": f"flag:{f['flag_key']}",
+            "status": f"CONFIRMED by {f['confirmed_by']} (counts fully)",
+            "title": f["title"],
+            **json.loads(f["details_json"]),
+        }
+
+    open_flags = conn.execute(
+        "SELECT * FROM provisional_flags WHERE sector = 'energy' AND status = 'flagged' ORDER BY period DESC"
+    ).fetchall()
+    provisional_rows = []
+    for period in provisional:
+        figures = hour_figures(conn, period)
+        provisional_rows.append({
+            "ref": f"eia:provisional:{period}",
+            "hour_utc": period,
+            "national_pct_vs_forecast": national_pct(figures),
+            "operators_reporting": sum(1 for f in figures.values() if f["actual"]),
+        })
+    context = {
+        "provisional_hours": {
+            "status": "PROVISIONAL: EIA's newest hours, often revised. Context only: they must not "
+                      "move the score unless a drop is confirmed.",
+            "hours": provisional_rows,
+            "open_flags": [{"ref": f"flag:{f['flag_key']}", "type": f["flag_type"], "title": f["title"]}
+                           for f in open_flags[:MAX_ITEMS]],
+        }
+    }
+
     lows_highs = conn.execute(
         """
         SELECT d.period, 100.0 * (SUM(d.value) - SUM(f.value)) / SUM(f.value)
         FROM eia_grid_hourly d JOIN eia_grid_hourly f
           ON f.period = d.period AND f.respondent = d.respondent AND f.series_type = 'DF'
-        WHERE d.series_type = 'D' AND d.value IS NOT NULL AND f.value > 0 AND d.period <= ?
+        WHERE d.series_type = 'D' AND d.value > 0 AND f.value > 0 AND d.period <= ?
         GROUP BY d.period ORDER BY d.period DESC LIMIT 24
         """,
         (window[0],),
     ).fetchall()
     pcts = [row[1] for row in lows_highs if row[1] is not None]
+    day_range = f" 24-hour range {min(pcts):+.1f}% to {max(pcts):+.1f}%." if pcts else ""
+    newest = provisional_rows[0] if provisional_rows else None
     summary = [
-        f"Latest complete hours ({hours}): national demand {national:+.1f}% vs forecast; "
-        f"{len(off)} of {len(rows)} operators 15%+ off forecast.",
-        f"Last 24 complete hours: national demand ranged {min(pcts):+.1f}% to {max(pcts):+.1f}% vs forecast."
-        if pcts else "Last 24 complete hours: not enough data.",
+        f"Confirmed hours ({hours}): national demand {national:+.1f}% vs forecast; "
+        f"{len(off)} of {len(by_operator)} operators 15%+ off forecast.{day_range}",
+        (f"Provisional newest hour ({newest['hour_utc']} UTC, may be revised): national "
+         f"{newest['national_pct_vs_forecast']:+.1f}%; " if newest and newest["national_pct_vs_forecast"] is not None
+         else "Provisional hours: none yet; ")
+        + f"{len(open_flags)} provisional drop flags open (flagged, not scored).",
     ]
-    ongoing = abs(national) >= step or len(off) >= operator_bands()[0]
-    return Snapshot("energy", "state", items, summary, ongoing=ongoing)
+    # An open flag pauses decay until it is confirmed, revised away or settled.
+    ongoing = abs(national) >= step or len(off) >= operator_bands()[0] or bool(open_flags)
+    return Snapshot("energy", "state", items, summary, ongoing=ongoing, context=context)
 
 
 # --- Federal response ----------------------------------------------------------------
@@ -359,7 +390,17 @@ def federal_response_snapshot(conn: sqlite3.Connection, today: date) -> Snapshot
         f"Last 30 days: {len(items)} contracts passed (filters: ${contract_min_usd() / 1e6:g}M+ or an "
         "exception flag; DHS limited to CISA, FEMA, Coast Guard and TSA).",
     ]
-    return Snapshot("federal_response", "stream", items, summary, ongoing=emergency_7 > 0, item_dates=dates)
+    return Snapshot("federal_response", "stream", items, summary, ongoing=emergency_7 > 0, item_dates=dates,
+                    rank=_federal_rank)
+
+
+def _federal_rank(item: dict[str, Any]) -> tuple[int, int]:
+    """Flagged awards (emergency, no-bid, watched recipient) first, then newest."""
+    try:
+        day = date.fromisoformat(item.get("signed") or "").toordinal()
+    except ValueError:
+        day = 0
+    return (0 if item.get("flags") else 1, -day)  # minus: newest sorts first
 
 
 # --- Shared --------------------------------------------------------------------------
@@ -395,6 +436,8 @@ def build_evidence(
     """The message body for the model: only what's new, plus the two-line summary."""
     today = today or datetime.now(timezone.utc).date()
     new_items = [snapshot.items[k] for k in changes.added]
+    if snapshot.rank:
+        new_items.sort(key=snapshot.rank)
     evidence: dict[str, Any] = {
         "sector": snapshot.sector,
         "as_of_date": today.isoformat(),
@@ -406,6 +449,7 @@ def build_evidence(
     }
     if snapshot.kind == "state":
         evidence["ended_since_last_score"] = [_describe_key(k) for k in changes.removed][:MAX_ITEMS]
+    evidence.update(snapshot.context)
     return evidence
 
 

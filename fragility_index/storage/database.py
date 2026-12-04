@@ -186,6 +186,25 @@ CREATE TABLE IF NOT EXISTS job_state (
     updated_at  TEXT NOT NULL
 );
 
+-- Provisional flags: drops seen in EIA's newest (often revised) hours ----------------
+-- Shown on the dashboard as flagged, not scored, until confirmed.
+CREATE TABLE IF NOT EXISTS provisional_flags (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    flag_key     TEXT NOT NULL UNIQUE,  -- e.g. "operator_drop:ERCO:2026-12-04T14"
+    sector       TEXT NOT NULL,
+    flag_type    TEXT NOT NULL,         -- national_drop | operator_drop | reported_zero
+    period       TEXT NOT NULL,         -- the EIA hour, UTC
+    respondent   TEXT,                  -- grid operator code (NULL for national)
+    title        TEXT NOT NULL,
+    details_json TEXT NOT NULL,
+    detected_at  TEXT NOT NULL,
+    status       TEXT NOT NULL,   -- flagged | confirmed | revised_away | persisted | recovered | expired
+    confirmed_by TEXT,            -- confirmation source, e.g. an outage tracker
+    resolved_at  TEXT,
+    dashboard    INTEGER NOT NULL  -- 1 = show on the dashboard
+);
+CREATE INDEX IF NOT EXISTS idx_flags_status ON provisional_flags (status, detected_at);
+
 -- Critical alerts: fixed rules, no AI ----------------------------------------------------
 CREATE TABLE IF NOT EXISTS alerts (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -505,4 +524,30 @@ def dashboard_alerts(conn: sqlite3.Connection, limit: int = 50) -> list[sqlite3.
     """Alerts flagged for the dashboard, newest first."""
     return conn.execute(
         "SELECT * FROM alerts WHERE dashboard = 1 ORDER BY detected_at DESC, id DESC LIMIT ?", (limit,)
+    ).fetchall()
+
+
+# --- Provisional flags -----------------------------------------------------------------
+
+FLAG_OUTCOMES = ("flagged", "confirmed", "revised_away", "persisted", "expired")
+
+
+def flag_counts(conn: sqlite3.Connection, days: int = 7) -> dict[str, dict[str, int]]:
+    """How often each type of provisional flag fired, and how each ended, over N days.
+    Used to tune the thresholds."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    out: dict[str, dict[str, int]] = {}
+    for r in conn.execute(
+        "SELECT flag_type, status, COUNT(*) FROM provisional_flags WHERE detected_at >= ? GROUP BY 1, 2", (since,)
+    ):
+        counts = out.setdefault(r[0], dict.fromkeys(FLAG_OUTCOMES, 0))
+        counts[r[1]] = counts.get(r[1], 0) + r[2]
+    return out
+
+
+def dashboard_flags(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Provisional flags to show on the dashboard: open ones ("flagged, not scored")
+    and confirmed ones, newest first."""
+    return conn.execute(
+        "SELECT * FROM provisional_flags WHERE dashboard = 1 ORDER BY period DESC, id DESC"
     ).fetchall()

@@ -251,7 +251,7 @@ def test_disruption_ending_is_a_change(conn):
 # --- Energy change rules ----------------------------------------------------------------
 
 
-def test_energy_excludes_newest_two_hours_and_bands_small_moves(conn):
+def test_energy_judges_confirmed_hours_and_bands_small_moves(conn):
     add_eia_hours(conn, actual=101.0, forecast=100.0)  # +1%: within the ±2.5% band
     snap = build_snapshot(conn, "energy")
     national = next(v for k, v in snap.items.items() if k.startswith("national_band"))

@@ -151,6 +151,21 @@ def print_status(conn: sqlite3.Connection) -> None:
             print(f"{'':<23}  └─ {row['message'][:110]}")
     print()
     print_costs(conn, now)
+    print()
+    print_flags(conn)
+
+
+def print_flags(conn: sqlite3.Connection) -> None:
+    """How often each provisional flag type fired in 7 days, for tuning thresholds."""
+    from fragility_index.storage.database import flag_counts
+
+    counts = flag_counts(conn)
+    print("PROVISIONAL FLAGS (7 days)  FIRED   OPEN  CONFIRMED  REVISED AWAY  PERSISTED  EXPIRED")
+    for flag_type in ("national_drop", "operator_drop", "reported_zero"):
+        c = counts.get(flag_type, {})
+        fired = sum(c.values())
+        print(f"  {flag_type:<24} {fired:>6} {c.get('flagged', 0):>6} {c.get('confirmed', 0):>10} "
+              f"{c.get('revised_away', 0):>13} {c.get('persisted', 0):>10} {c.get('expired', 0):>8}")
 
 
 def print_costs(conn: sqlite3.Connection, now: datetime) -> None:
