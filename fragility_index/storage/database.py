@@ -72,6 +72,33 @@ CREATE TABLE IF NOT EXISTS ics_advisories (
     last_seen_at   TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_ics_published ON ics_advisories (published_at);
+
+-- Transportation: FAA airport status ------------------------------------------------
+-- FAA only shows what is happening right now, so we save a snapshot every check.
+-- A snapshot with zero events is still recorded: it means "all clear".
+CREATE TABLE IF NOT EXISTS faa_snapshots (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    fetched_at       TEXT NOT NULL,   -- when we checked (UTC)
+    faa_update_time  TEXT,            -- when FAA last updated the data (UTC)
+    event_count      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_faa_snapshots_fetched ON faa_snapshots (fetched_at);
+
+CREATE TABLE IF NOT EXISTS faa_events (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    snapshot_id        INTEGER NOT NULL REFERENCES faa_snapshots (id) ON DELETE CASCADE,
+    event_type         TEXT NOT NULL,  -- e.g. "Ground Delay Programs", "Airport Closures"
+    airport            TEXT,           -- FAA code, e.g. "MEM"
+    reason             TEXT,
+    direction          TEXT,           -- "Arrival" / "Departure" for general delays
+    min_delay_minutes  INTEGER,
+    avg_delay_minutes  INTEGER,
+    max_delay_minutes  INTEGER,
+    trend              TEXT,           -- "Increasing" / "Decreasing", when given
+    details_json       TEXT NOT NULL   -- every field FAA sent, as JSON
+);
+CREATE INDEX IF NOT EXISTS idx_faa_events_snapshot ON faa_events (snapshot_id);
+CREATE INDEX IF NOT EXISTS idx_faa_events_airport ON faa_events (airport);
 """
 
 

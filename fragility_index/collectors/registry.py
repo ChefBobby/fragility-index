@@ -1,11 +1,12 @@
 """The list of every collector. Adding one here is all it takes to schedule it."""
 
-from fragility_index.collectors import cisa_ics, cisa_kev
+from fragility_index.collectors import cisa_ics, cisa_kev, faa_status
 from fragility_index.collectors.base import Collector
 
 ALL_COLLECTORS: list[Collector] = [
     cisa_kev.COLLECTOR,
     cisa_ics.COLLECTOR,
+    faa_status.COLLECTOR,
 ]
 
 
