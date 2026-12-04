@@ -181,6 +181,11 @@ credentials, scoring jobs are recorded as skipped and spend nothing.
 | `DECAY_FRACTION` | `0.25` | share of the distance to the resting level per decay |
 | `DECAY_RESTING_SCORE` | `10` | where decay heads |
 
+## Engineering notes
+
+Problems that real data or testing caught, how they were found and fixed, and why
+they mattered: see [`docs/engineering-notes.md`](docs/engineering-notes.md).
+
 ## Setup
 
 Requires Python 3.12 or newer.
