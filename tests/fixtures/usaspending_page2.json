@@ -1,0 +1,25 @@
+{
+  "spending_level": "awards",
+  "limit": 2,
+  "results": [
+    {
+      "internal_id": 3,
+      "Award ID": "SAMPLE0003",
+      "Recipient Name": "DEMO PORT SECURITY INC",
+      "Award Amount": null,
+      "Awarding Agency": "Department of Homeland Security",
+      "Awarding Sub Agency": "U.S. Coast Guard",
+      "Description": "SAMPLE: NO AMOUNT REPORTED YET",
+      "Contract Award Type": "PURCHASE ORDER",
+      "Base Obligation Date": "2099-01-01",
+      "Last Modified Date": "2099-01-01 09:00:00",
+      "generated_internal_id": "CONT_AWD_SAMPLE0003_TEST"
+    },
+    {
+      "internal_id": 4,
+      "Award ID": "BROKEN",
+      "Recipient Name": "RECORD WITHOUT AN ID"
+    }
+  ],
+  "page_metadata": {"page": 2, "hasNext": false}
+}

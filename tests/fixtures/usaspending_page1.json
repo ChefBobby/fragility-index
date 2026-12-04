@@ -1,0 +1,37 @@
+{
+  "spending_level": "awards",
+  "limit": 2,
+  "results": [
+    {
+      "internal_id": 1,
+      "Award ID": "SAMPLE0001",
+      "Recipient Name": "EXAMPLE GRID SERVICES LLC",
+      "Award Amount": 1250000.5,
+      "Awarding Agency": "Department of Energy",
+      "Awarding Sub Agency": "Department of Energy",
+      "Description": "SAMPLE: SUBSTATION HARDENING",
+      "Contract Award Type": "DEFINITIVE CONTRACT",
+      "NAICS": {"code": "237130", "description": "POWER AND COMMUNICATION LINE CONSTRUCTION"},
+      "PSC": {"code": "Y1ND", "description": "CONSTRUCTION OF ELECTRONIC AND COMMUNICATIONS FACILITIES"},
+      "Base Obligation Date": "2099-01-02",
+      "Last Modified Date": "2099-01-03 10:00:00",
+      "generated_internal_id": "CONT_AWD_SAMPLE0001_TEST"
+    },
+    {
+      "internal_id": 2,
+      "Award ID": "SAMPLE0002",
+      "Recipient Name": "SAMPLE LAB OPERATOR",
+      "Award Amount": 40000000000,
+      "Awarding Agency": "Department of Energy",
+      "Awarding Sub Agency": "Department of Energy",
+      "Description": "SAMPLE: OLD CONTRACT WITH A NEW MODIFICATION",
+      "Contract Award Type": "DEFINITIVE CONTRACT",
+      "NAICS": null,
+      "PSC": null,
+      "Base Obligation Date": "1999-10-15",
+      "Last Modified Date": "2099-01-03 11:00:00",
+      "generated_internal_id": "CONT_AWD_SAMPLE0002_TEST"
+    }
+  ],
+  "page_metadata": {"page": 1, "hasNext": true}
+}

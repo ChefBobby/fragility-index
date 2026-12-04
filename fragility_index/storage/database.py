@@ -99,6 +99,29 @@ CREATE TABLE IF NOT EXISTS faa_events (
 );
 CREATE INDEX IF NOT EXISTS idx_faa_events_snapshot ON faa_events (snapshot_id);
 CREATE INDEX IF NOT EXISTS idx_faa_events_airport ON faa_events (airport);
+
+-- Federal contracts: USAspending -----------------------------------------------------
+CREATE TABLE IF NOT EXISTS contract_awards (
+    award_key             TEXT PRIMARY KEY,  -- USAspending's unique id (generated_internal_id)
+    award_id              TEXT,              -- the contract number, e.g. 70US0927F3OTH3168
+    recipient_name        TEXT,
+    award_amount          REAL,   -- total value over the contract's LIFE, not this week's money
+    awarding_agency       TEXT,
+    awarding_sub_agency   TEXT,
+    description           TEXT,
+    contract_type         TEXT,
+    naics_code            TEXT,   -- industry code of the work
+    naics_description     TEXT,
+    psc_code              TEXT,   -- product/service code
+    psc_description       TEXT,
+    base_obligation_date  TEXT,   -- when the contract was originally signed
+    last_modified_date    TEXT,   -- most recent change
+    raw_json              TEXT NOT NULL,
+    first_seen_at         TEXT NOT NULL,
+    last_seen_at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_awards_signed ON contract_awards (base_obligation_date);
+CREATE INDEX IF NOT EXISTS idx_awards_agency ON contract_awards (awarding_agency);
 """
 
 
