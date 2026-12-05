@@ -88,8 +88,10 @@ def test_kev_and_ics_items_carry_cve_and_vendor_keys(conn):
     add_ics(conn, "ICSA-99-001-01", cves=("CVE-2099-1111", "CVE-2099-2222"), title="Siemens SIMATIC S7")
     docs = docs_by_id(conn)
     kev, ics = docs["kev:CVE-2099-1111"], docs["ics:ICSA-99-001-01"]
-    assert {("ref", "kev:CVE-2099-1111"), ("cve", "CVE-2099-1111"), ("vendor", "siemens")} <= kev.keys
-    assert {("cve", "CVE-2099-1111"), ("cve", "CVE-2099-2222"), ("vendor", "siemens")} <= ics.keys
+    assert {("ref", "kev:CVE-2099-1111"), ("cve", "CVE-2099-1111"), ("vendor", "siemens"),
+            ("product", "siemens|simatic")} <= kev.keys
+    assert {("cve", "CVE-2099-1111"), ("cve", "CVE-2099-2222"), ("vendor", "siemens"),
+            ("product", "siemens|simatic s7")} <= ics.keys
     assert "full text" not in ics.text  # title, sectors, severity, summary only
 
 

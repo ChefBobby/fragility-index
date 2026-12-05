@@ -28,6 +28,8 @@ Key types:
   episode_open an FAA episode still going on (airport|event type), so a new FAA item finds
                its own episode
   cve, vendor, actor, airport, recipient, operator   the exact-match keys
+  product      vendor and product together ("siemens|simatic wincc"): same vendor alone
+               is weak (Microsoft has ~400 KEV entries), same product is not
   cited        refs a past assessment cited
 """
 
@@ -118,6 +120,20 @@ def vendor_from_title(title: str | None, known: set[str]) -> str | None:
     return first if len(first) >= 3 else None
 
 
+def product_keys(vendors: set[str], product: str | None) -> set[tuple[str, str]]:
+    """("product", "vendor|product") for each vendor, product names normalized like vendors."""
+    norm = normalize_name(product)
+    return {("product", f"{v}|{norm}") for v in vendors} if norm else set()
+
+
+def ics_product(title: str | None, vendor: str | None) -> str | None:
+    """An ICS title minus its vendor: "Siemens SIMATIC WinCC" -> "simatic wincc"."""
+    norm = normalize_name(title)
+    if not norm or not vendor or not norm.startswith(vendor + " "):
+        return None
+    return norm[len(vendor) + 1:] or None
+
+
 def known_vendors(conn: sqlite3.Connection, vendor_file_lines: list[str] | None = None) -> set[str]:
     """Vendor names we already know: every KEV vendor plus the energy/water watch list."""
     from fragility_index.agents.alerts import VENDOR_FILE
@@ -155,7 +171,8 @@ def kev_docs(conn: sqlite3.Connection) -> Iterator[MemoryDoc]:
         snippet = (f"KEV {cve} (added {r['date_added']}): {r['vendor_project']} {r['product']}, "
                    f"{r['vulnerability_name']}" + ("; ransomware-linked" if ransomware else ""))
         keys = {("ref", f"kev:{cve}"), ("cve", cve.upper())}
-        keys |= {("vendor", v) for v in vendor_keys(r["vendor_project"])}
+        vendors = vendor_keys(r["vendor_project"])
+        keys |= {("vendor", v) for v in vendors} | product_keys(vendors, r["product"])
         yield MemoryDoc(f"kev:{cve}", "kev", "cyber", r["date_added"], _clip(text, TEXT_LIMIT),
                         _clip(snippet, 400), keys)
 
@@ -173,6 +190,7 @@ def ics_docs(conn: sqlite3.Connection, known: set[str]) -> Iterator[MemoryDoc]:
         vendor = vendor_from_title(r["title"], known)
         if vendor:
             keys.add(("vendor", vendor))
+            keys |= product_keys({vendor}, ics_product(r["title"], vendor))
         yield MemoryDoc(f"ics:{r['advisory_id']}", "ics", "cyber", (r["published_at"] or "")[:10] or None,
                         _clip(text, TEXT_LIMIT), _clip(snippet, 400), keys)
 
@@ -272,12 +290,15 @@ def alert_docs(conn: sqlite3.Connection, known: set[str]) -> Iterator[MemoryDoc]
         keys = _cve_keys(details.get("cves") or []) | _cve_keys([details.get("cve")])
         if details.get("advisory"):
             keys.add(("about", f"ics:{details['advisory']}"))
-            vendor = vendor_from_title(a["title"].split(": ", 1)[-1], known)
+            title = a["title"].split(": ", 1)[-1]
+            vendor = vendor_from_title(title, known)
             if vendor:
                 keys.add(("vendor", vendor))
+                keys |= product_keys({vendor}, ics_product(title, vendor))
         if details.get("cve"):
             keys.add(("about", f"kev:{details['cve']}"))
-        keys |= {("vendor", v) for v in vendor_keys(details.get("vendor"))}
+        vendors = vendor_keys(details.get("vendor"))
+        keys |= {("vendor", v) for v in vendors} | product_keys(vendors, details.get("product"))
         keys |= {("airport", str(x).upper()) for x in details.get("airports") or []}
         yield MemoryDoc(f"alert:{a['alert_key']}", "alert", a["sector"], a["detected_at"],
                         _clip(text, TEXT_LIMIT), _clip(snippet, 400), keys)

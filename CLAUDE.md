@@ -93,8 +93,11 @@ weight, daily spending cap.
 - `memory_index` job runs every 15 minutes, before the scorers. It embeds only new or
   changed text.
 - Retrieval, in the context node:
-  - Exact keys first: same_cve > same_actor > same_vendor > same_recipient > same_airport
-    > same_operator.
+  - Exact keys first: same_cve > same_actor > same_product > same_vendor > same_recipient
+    > same_airport > same_operator.
+  - User rule: same CVE always counts; same vendor + product (`product` key,
+    "vendor|product") always counts; same vendor alone needs similarity 0.82 or higher
+    (measured on same-vendor KEV pairs).
   - Then similar text at 0.86 or higher (measured: random pairs average 0.62).
   - Caps: 3 matches per item, 12 per run (round-robin), 240-character snippets.
   - Excluded: any ref already in the evidence, alerts about new items, the meter's latest
@@ -259,7 +262,7 @@ python -m fragility_index.scheduler --memory-preview SECTOR # retrieval on recen
 ## Current status (2026-12-04)
 
 - All 5 collectors, alerts, provisional flags, the memory index and 4 scorers run every
-  15 minutes via launchd. Scoring runs as a LangGraph graph. 313 tests pass, 3 live tests
+  15 minutes via launchd. Scoring runs as a LangGraph graph. 317 tests pass, 3 live tests
   skip.
 - Memory backfilled: 2,156 items (KEV 1,814, awards 235, ICS 30, flags 24, alerts 19,
   assessments 18, FAA episodes 16). Shadow retrieval is logging and not yet sent to Claude.
@@ -269,7 +272,7 @@ python -m fragility_index.scheduler --memory-preview SECTOR # retrieval on recen
   rescore (after the citation fix): no warnings at all.
 - Provisional flags so far: 9 operator drops and 4 reported zeros, most revised away.
   No national drops.
-- Latest commit: see `git log`. Engineering notes hold 18 entries.
+- Latest commit: see `git log`. Engineering notes hold 19 entries.
 
 **Next up / open items**
 - Review shadow retrieval results (`--memory SECTOR`, `--status`), then add memory to the

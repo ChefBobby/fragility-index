@@ -456,3 +456,40 @@ glitches. A test checks it.
 quietly inflates a score. Memory should add only what the model doesn't already have.
 
 *Fix: the commit that adds shadow retrieval (`memory/retrieve.py`).*
+
+---
+
+## 2026-12-04 · "Same vendor" matching unrelated products from big vendors
+
+**What went wrong.** Exact-key matches skipped the similarity floor. So a new
+Microsoft Azure API Management flaw pulled in Microsoft Configuration Manager and
+Open Management Infrastructure entries (similarity 0.78) just for sharing a vendor.
+Microsoft has about 400 KEV entries, Cisco 104, Apple 96. For vendors that size,
+"same vendor" says almost nothing.
+
+**How we found it.** Reading the shadow retrieval preview. The user then set the
+rule: same CVE always counts, same vendor + same product counts, and same vendor
+alone needs a similarity floor picked from the data.
+
+**How the floor was chosen.** We compared similarity across all same-vendor KEV pairs
+(about 100,000):
+- **Same product:** median 0.78.
+- **Different product:** median 0.72. 0.78–0.80 is unrelated products (Office vs.
+  Windows OLE, Word vs. Internet Explorer). 0.80–0.82 is mixed (two Windows privilege
+  escalations, but also FortiSandbox vs. FortiOS). From 0.82 it's the same product
+  family (Chromium vs. Chromium V8, IOS vs. IOS XE).
+
+**The fix.** A new `product` key (vendor + normalized product, e.g.
+`siemens|simatic wincc`). It ranks just below same CVE and same actor, and counts at
+any similarity. ICS advisories get their product from the title minus the vendor, so
+"Siemens SIMATIC WinCC" matches a KEV entry for Siemens "SIMATIC WinCC". Same vendor
+alone needs similarity 0.82 or higher (`MEMORY_VENDOR_MIN_SIMILARITY`), which keeps
+7.7% of same-vendor, different-product pairs. Name variants of one product family
+("Chromium" vs. "Chromium V8") miss the product key but usually pass the vendor
+floor. Tests cover each rule. On live data the Azure item now gets no match, and
+Drupal Core and GeoServer items match their own earlier flaws as `same_product`.
+
+**Why it matters.** Matching on a key is only as strong as the key is specific.
+The same check applies whenever a new key type is added.
+
+*Fix: the commit that adds the `product` key.*

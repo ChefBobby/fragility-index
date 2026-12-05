@@ -65,7 +65,43 @@ def test_same_cve_ranks_first_and_the_item_never_matches_itself(conn, emb):
     matches = run_retrieve(conn, emb, [kev_item("CVE-2099-0001", "Siemens")])
     assert "kev:CVE-2099-0001" not in ids(matches)
     assert matches[0].doc_id == "ics:ICSA-99-001-01" and matches[0].reason == "same_cve"
-    assert matches[1].doc_id == "kev:CVE-2099-0002" and matches[1].reason == "same_vendor"
+    assert matches[1].doc_id == "kev:CVE-2099-0002" and matches[1].reason == "same_product"  # both "Widget"
+
+
+# Vendor rule: same CVE always counts; same vendor + same product counts; same vendor
+# alone must also pass the vendor similarity floor.
+STRICT_VENDOR = MemorySettings(vendor_min_similarity=0.999, min_similarity=0.999)
+
+
+def test_same_cve_counts_however_different_the_text(conn, emb):
+    add_ics(conn, "ICSA-99-001-01", cves=("CVE-2099-0001",), title="Totally different words here")
+    index_memory(conn, emb)
+    item = {"ref": "kev:CVE-2099-0001", "vendor": "Acme", "product": "Gizmo", "name": "Overflow"}
+    assert [m.reason for m in run_retrieve(conn, emb, [item], STRICT_VENDOR)] == ["same_cve"]
+
+
+def test_same_vendor_and_product_counts_however_different_the_text(conn, emb):
+    add_kev(conn, "CVE-2099-0001", vendor="Microsoft", product="Exchange Server")
+    index_memory(conn, emb)
+    item = {"ref": "kev:CVE-2098-0001", "vendor": "Microsoft Corporation", "product": "Exchange Server",
+            "name": "Deserialization flaw"}
+    assert [m.reason for m in run_retrieve(conn, emb, [item], STRICT_VENDOR)] == ["same_product"]
+
+
+def test_same_vendor_alone_needs_the_vendor_similarity_floor(conn, emb):
+    add_kev(conn, "CVE-2099-0001", vendor="Microsoft", product="Office")
+    index_memory(conn, emb)
+    item = {"ref": "kev:CVE-2098-0001", "vendor": "Microsoft", "product": "Azure API Management", "name": "n"}
+    assert run_retrieve(conn, emb, [item], STRICT_VENDOR) == []
+    loose = MemorySettings(vendor_min_similarity=0.0)
+    assert [m.reason for m in run_retrieve(conn, emb, [item], loose)] == ["same_vendor"]
+
+
+def test_ics_title_product_matches_a_kev_product(conn, emb):
+    add_kev(conn, "CVE-2099-0001", vendor="Siemens", product="SIMATIC WinCC")
+    index_memory(conn, emb)
+    item = {"ref": "ics:ICSA-98-001-01", "title": "Siemens SIMATIC WinCC", "cves": []}
+    assert [m.reason for m in run_retrieve(conn, emb, [item], STRICT_VENDOR)] == ["same_product"]
 
 
 def test_alerts_about_the_new_item_are_not_offered_back(conn, emb):

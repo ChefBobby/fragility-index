@@ -2,8 +2,12 @@
 
 For each new item (in the order the evidence ranks them):
   1. Exact matches, plain SQL: past items sharing a key, strongest first:
-       same_cve > same_actor > same_vendor > same_recipient > same_airport > same_operator
-     Within a reason, the most similar text first, then the newest.
+       same_cve > same_actor > same_product > same_vendor > same_recipient > same_airport
+       > same_operator
+     Same CVE always counts, and so does same vendor + same product. Same vendor ALONE
+     must also pass MEMORY_VENDOR_MIN_SIMILARITY (0.82): Microsoft has ~400 KEV entries,
+     and most are unrelated to each other. Within a reason, the most similar text first,
+     then the newest.
   2. Similar meaning: the nearest embeddings above MEMORY_MIN_SIMILARITY, for what the
      keys miss.
 Never matched: anything already in this run's evidence (the new items, open flags,
@@ -38,8 +42,15 @@ import numpy as np
 
 from fragility_index.agents.evidence import collect_refs
 from fragility_index.config import get_float_setting, get_setting
-from fragility_index.memory.documents import PRIOR_ASSESSMENT, known_vendors, normalize_name, vendor_from_title, \
-    vendor_keys
+from fragility_index.memory.documents import (
+    PRIOR_ASSESSMENT,
+    ics_product,
+    known_vendors,
+    normalize_name,
+    product_keys,
+    vendor_from_title,
+    vendor_keys,
+)
 from fragility_index.memory.embedder import Embedder, default_embedder
 from fragility_index.memory.store import memory_ready, nearest, vectors_for
 from fragility_index.storage.database import utc_now
@@ -49,6 +60,7 @@ log = logging.getLogger("fragility_index.memory")
 KEY_REASONS = {  # key type -> match reason, strongest first
     "cve": "same_cve",
     "actor": "same_actor",
+    "product": "same_product",
     "vendor": "same_vendor",
     "recipient": "same_recipient",
     "airport": "same_airport",
@@ -69,6 +81,10 @@ class MemorySettings:
     # pairs reach 0.79 (measured on our memory, Dec 2026). 0.86 keeps the same product
     # family and closer; see docs/engineering-notes.md.
     min_similarity: float = 0.86
+    # Same vendor, different product: 0.78-0.80 is unrelated (Office vs Windows),
+    # 0.82-0.84 the same family (Chromium vs Chromium V8, IOS vs IOS XE). 0.82 keeps
+    # 7.7% of same-vendor, different-product KEV pairs (measured Dec 2026).
+    vendor_min_similarity: float = 0.82
     knn: int = 50
 
     @classmethod
@@ -79,6 +95,7 @@ class MemorySettings:
             per_run=int(get_float_setting("MEMORY_PER_RUN", 12)),
             snippet_chars=int(get_float_setting("MEMORY_SNIPPET_CHARS", 240)),
             min_similarity=get_float_setting("MEMORY_MIN_SIMILARITY", 0.86),
+            vendor_min_similarity=get_float_setting("MEMORY_VENDOR_MIN_SIMILARITY", 0.82),
         )
 
 
@@ -124,11 +141,13 @@ def item_keys(item: dict[str, Any], known: set[str]) -> set[tuple[str, str]]:
     keys: set[tuple[str, str]] = set()
     for value in [item.get("ref") or ""] + list(item.get("cves") or []):
         keys |= {("cve", c.upper()) for c in _CVE.findall(str(value))}
-    keys |= {("vendor", v) for v in vendor_keys(item.get("vendor"))}
+    vendors = vendor_keys(item.get("vendor"))
+    keys |= {("vendor", v) for v in vendors} | product_keys(vendors, item.get("product"))
     if item.get("title") and str(item.get("ref", "")).startswith("ics:"):
         vendor = vendor_from_title(item["title"], known)
         if vendor:
             keys.add(("vendor", vendor))
+            keys |= product_keys({vendor}, ics_product(item["title"], vendor))
     if item.get("airport"):
         keys.add(("airport", str(item["airport"]).upper()))
     if item.get("recipient"):
@@ -244,6 +263,9 @@ def _matches_for(conn: sqlite3.Connection, q: dict[str, Any], settings: MemorySe
                 reasons[doc_id] = "similar_text"
                 similarity[doc_id] = sim
 
+    # Same vendor alone is weak evidence: it also has to read alike.
+    reasons = {doc_id: reason for doc_id, reason in reasons.items()
+               if reason != "same_vendor" or similarity.get(doc_id, 0.0) >= settings.vendor_min_similarity}
     if not reasons:
         return []
     docs = {r["id"]: r for r in conn.execute(

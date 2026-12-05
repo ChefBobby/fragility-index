@@ -232,9 +232,11 @@ Past score explanations are **prior assessments, not evidence**, and are marked 
 way everywhere. EIA hourly numbers aren't embedded; the flags mark the notable hours.
 
 **How retrieval works** (`memory/retrieve.py`). For each new item:
-1. **Exact matches first**, plain SQL: same CVE, then same threat actor, vendor,
-   contract recipient, airport or grid operator. Vendor and recipient names are
-   normalized, so "QNAP Systems, Inc." matches "QNAP".
+1. **Exact matches first**, plain SQL: same CVE, then same threat actor, same
+   vendor + product, same vendor, contract recipient, airport or grid operator.
+   Vendor and recipient names are normalized, so "QNAP Systems, Inc." matches "QNAP".
+   Same CVE and same vendor + product always count. Same vendor *alone* also needs
+   similarity 0.82 or higher, because Microsoft alone has ~400 KEV entries.
 2. **Similar text second**: the nearest embeddings that score at least 0.86. The
    small model scores everything high: unrelated items average 0.62.
 
@@ -276,6 +278,7 @@ python -m fragility_index.scheduler --only memory_index     # index now
 | `MEMORY_PER_RUN` | `12` | matches per scoring run |
 | `MEMORY_SNIPPET_CHARS` | `240` | snippet length |
 | `MEMORY_MIN_SIMILARITY` | `0.86` | floor for similar-text matches (measured, see engineering notes) |
+| `MEMORY_VENDOR_MIN_SIMILARITY` | `0.82` | floor for same-vendor, different-product matches |
 | `MEMORY_THREADS` | `2` | CPU threads for the embedding model |
 
 ## Engineering notes
