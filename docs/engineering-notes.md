@@ -352,3 +352,31 @@ and the model is pushed toward inventing ids.
 
 *Fix: the commit that adds `tests/test_evidence_refs.py`.*
 
+
+---
+
+## 2026-12-04 · One company under several names breaks exact matching
+
+**What went wrong.** Memory matches past items by exact keys such as "same vendor".
+The real data spells one company several ways. In the KEV catalog: "QNAP" and
+"QNAP Systems", "Meta" and "Meta Platforms", "PHP" and "PHP Group", and one entry
+naming two companies at once ("D-Link and TRENDnet"). ICS advisories have no vendor
+field at all. The vendor is just the start of the title ("Siemens SIMATIC WinCC",
+"Hitachi Energy CoreTec Product"). Matching names as written would have missed most
+of the "same vendor" history.
+
+**How we found it.** Before writing the memory builder, we grouped all 305 KEV
+vendor names by their first word and read the ICS titles.
+
+**The fix.** Names are normalized before they become keys: lowercase, parentheses
+and punctuation removed, trailing company-form words dropped ("Inc", "Systems",
+"Group", "Platforms" ...). A field naming two companies gives two keys. An ICS
+title's vendor is the longest known vendor it starts with (every KEV vendor plus the
+energy/water watch list), or else its first word. So "Hitachi Energy" isn't cut down
+to "Hitachi". Contract recipients use the same normalization ("AMENTUM SERVICES,
+INC." becomes "amentum services"). Tests cover each case.
+
+**Why it matters.** An exact match that silently fails looks the same as "nothing
+like this has happened before". That's the most misleading answer memory could give.
+
+*Fix: the commit that adds `fragility_index/memory/` (store, embedder, indexer).*

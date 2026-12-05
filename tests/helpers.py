@@ -130,3 +130,38 @@ def set_hour(conn, h, op, actual, forecast=100.0, name=None, day="2099-01-01"):
         for series, value in (("D", actual), ("DF", forecast)):
             conn.execute("INSERT OR REPLACE INTO eia_grid_hourly VALUES (?, ?, ?, ?, 't', ?, 'MWh', 'x', 'x')",
                          (period, op, series, name or f"{op} Grid", value))
+
+
+class FakeEmbedder:
+    """Stands in for the local embedding model: hashed word counts, so texts that share
+    words get similar vectors. Deterministic, instant, no download. Counts its calls."""
+
+    def __init__(self, name="fake-embedder", dim=64):
+        self.name = name
+        self.dim = dim
+        self.calls = 0
+        self.texts = 0
+
+    def embed(self, texts):
+        import hashlib
+        import re
+
+        import numpy as np
+
+        from fragility_index.memory.embedder import normalize
+
+        self.calls += 1
+        self.texts += len(texts)
+        out = np.zeros((len(texts), self.dim), dtype=np.float32)
+        for row, text in enumerate(texts):
+            for word in re.findall(r"[a-z0-9]+", text.lower()):
+                out[row, int(hashlib.md5(word.encode()).hexdigest(), 16) % self.dim] += 1.0
+        return normalize(out)
+
+
+def add_flag(conn, key, respondent="AZPS", status="revised_away", period="2099-01-01T05", sector="energy"):
+    with conn:
+        conn.execute(
+            "INSERT INTO provisional_flags (flag_key, sector, flag_type, period, respondent, title, details_json, "
+            "detected_at, status, dashboard) VALUES (?, ?, 'operator_drop', ?, ?, ?, '{}', ?, ?, 0)",
+            (key, sector, period, respondent, f"Provisional drop: {respondent} -80% vs forecast", period, status))

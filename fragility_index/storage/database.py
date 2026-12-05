@@ -219,6 +219,63 @@ CREATE TABLE IF NOT EXISTS alerts (
     dashboard    INTEGER NOT NULL       -- 1 = show on the dashboard
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_detected ON alerts (detected_at);
+
+-- Memory (RAG): past items in plain words, for "has something like this happened?" -----
+-- One row per remembered item. Its embedding (a list of numbers standing for what the
+-- text means) lives in the memory_vec table, which the memory code creates itself
+-- because it needs the sqlite-vec extension loaded. Same id in both tables.
+CREATE TABLE IF NOT EXISTS memory_docs (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,  -- = rowid in memory_vec
+    doc_id       TEXT NOT NULL UNIQUE,  -- e.g. kev:CVE-2026-1234, faa:ATL:ground_stop:<start>
+    kind         TEXT NOT NULL,         -- kev | ics | award | faa_episode | flag | alert | assessment
+    sector       TEXT NOT NULL,
+    occurred_at  TEXT,                  -- when it happened (date or UTC time)
+    text         TEXT NOT NULL,         -- what gets embedded
+    snippet      TEXT NOT NULL,         -- short readable version, for logs and later the prompt
+    text_hash    TEXT NOT NULL,         -- re-embed only when the embedded text changes
+    doc_hash     TEXT NOT NULL,         -- text, snippet and keys together
+    model        TEXT,                  -- embedding model used (NULL = not embedded yet)
+    indexed_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_kind ON memory_docs (kind, occurred_at);
+
+-- Exact-match keys for each item: same CVE, vendor, actor, airport, recipient, operator.
+CREATE TABLE IF NOT EXISTS memory_keys (
+    doc_id     TEXT NOT NULL REFERENCES memory_docs (doc_id) ON DELETE CASCADE,
+    key_type   TEXT NOT NULL,   -- cve | vendor | actor | airport | recipient | operator | ref | ...
+    key_value  TEXT NOT NULL,
+    PRIMARY KEY (doc_id, key_type, key_value)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_keys_lookup ON memory_keys (key_type, key_value);
+
+-- Shadow retrieval log: what memory found for each scoring run (not sent to the model).
+CREATE TABLE IF NOT EXISTS memory_retrievals (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_at             TEXT NOT NULL,
+    sector             TEXT NOT NULL,
+    items              INTEGER NOT NULL,  -- new items looked up
+    matches            INTEGER NOT NULL,
+    exact_matches      INTEGER NOT NULL,  -- same CVE, vendor, airport ...
+    similar_matches    INTEGER NOT NULL,  -- similar text only
+    prior_assessments  INTEGER NOT NULL,  -- matches that are past score explanations
+    note               TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_retrievals_sector ON memory_retrievals (sector, run_at);
+
+CREATE TABLE IF NOT EXISTS retrieval_log (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    retrieval_id      INTEGER NOT NULL REFERENCES memory_retrievals (id) ON DELETE CASCADE,
+    item_ref          TEXT NOT NULL,     -- the new item, e.g. kev:CVE-2026-1234
+    rank              INTEGER NOT NULL,  -- 1 = best match for this item
+    match_doc_id      TEXT NOT NULL,
+    match_kind        TEXT NOT NULL,
+    prior_assessment  INTEGER NOT NULL,  -- 1 = a past score explanation, not evidence
+    reason            TEXT NOT NULL,     -- same_cve | same_vendor | ... | similar_text
+    similarity        REAL,              -- 0-1, how close in meaning (cosine)
+    occurred_at       TEXT,
+    snippet           TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_retrieval_log_run ON retrieval_log (retrieval_id);
 """
 
 
