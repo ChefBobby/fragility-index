@@ -220,6 +220,12 @@ weight, daily spending cap.
 
 - **The user is learning.** Explain each step in plain language, and show the plan
   before creating or changing anything.
+- **launchd runs the working tree, not the last commit.** Code changes go live on the
+  next 15-minute tick, even uncommitted. Put new model-facing behavior behind a setting
+  that defaults off until it's approved, then switch it on.
+- **Never restore files with `git checkout` during checks.** That discards uncommitted
+  work. For temporary edits (such as switching a fix off to confirm a test catches it),
+  copy the file to the scratchpad first and copy it back.
 - **Engineering notes.** Whenever real data, an audit or a test catches a problem,
   add an entry to `docs/engineering-notes.md`: date, what went wrong, how we found
   it, the fix, why it matters, commit. Commit it together with the fix.
@@ -277,16 +283,16 @@ python -m fragility_index.scheduler --compare-report        # latest comparison 
 - `fragility_index/dashboard/`: empty (not built yet).
 - `tests/helpers.py`: FakeClient, FakeEmbedder and data builders.
 
-## Current status (2026-12-04)
+## Current status (2026-12-05)
 
 - All 5 collectors, alerts, provisional flags, the memory index and 4 scorers run every
   15 minutes via launchd. Scoring runs as a LangGraph graph. 342 tests pass, 6 live tests
   skip.
-- Memory backfilled: 2,156 items (KEV 1,814, awards 235, ICS 30, flags 24, alerts 19,
-  assessments 18, FAA episodes 16). Shadow retrieval is logging and not yet sent to Claude.
-- Memory is in the prompt (since 2026-12-05). All four meters were rescored with it:
-  cyber 27 (guarded), transportation 8, energy 8, federal_response 8 (normal). No
-  warnings.
+- Memory: 2,181 items, indexed every 15 minutes before the scorers. In the prompt
+  since 2026-12-05. All four meters were rescored with it: cyber 27 (guarded),
+  transportation 8, energy 8, federal_response 8 (normal). No warnings. No prior
+  assessment has matched a real item yet.
+- Spend 2026-12-04/05 including the comparison and evals: about $0.35 for the day.
 - New claim guardrails, run over all saved scores: no warnings. Latest transportation
   rescore (after the citation fix): no warnings at all.
 - Provisional flags so far: 9 operator drops and 4 reported zeros, most revised away.
@@ -294,6 +300,10 @@ python -m fragility_index.scheduler --compare-report        # latest comparison 
 - Latest commit: see `git log`. Engineering notes hold 22 entries.
 
 **Next up / open items**
+- Watch memory in live use for a week (`--status`, `--memory SECTOR`): how often prior
+  assessments come up, any memory guardrail warnings, and whether the 0.86 and 0.82
+  floors hold up. If the embedding model ever changes, measure the floors again.
+- Energy is sensitive to prompt wording: compare several runs before tuning it.
 - Dashboard (meters, change lines, flagged-not-scored, alerts, evidence).
 - Combined Fragility Index display (`agents/index.py` computes it).
 - Confirmation sources for provisional flags (outage trackers, Cloudflare Radar).

@@ -176,9 +176,11 @@ def print_memory_status(conn: sqlite3.Connection) -> None:
         "COALESCE(SUM(similar_matches), 0), COALESCE(SUM(prior_assessments), 0) FROM memory_retrievals "
         "WHERE run_at >= ?", (since,)).fetchone()
     share = f" ({100 * r[5] / r[2]:.0f}% of matches)" if r[2] else ""
-    print(f"  Shadow retrieval, 7 days: {r[0]} runs, {r[1]} new items, {r[2]} matches "
-          f"({r[3]} exact, {r[4]} similar text), {r[5]} prior assessments{share}. "
-          "Not sent to the model.")
+    from fragility_index.memory.retrieve import MemorySettings
+
+    mode = "sent to the model" if MemorySettings.from_env().in_prompt else "shadow mode, not sent to the model"
+    print(f"  Retrieval, 7 days: {r[0]} runs, {r[1]} new items, {r[2]} matches "
+          f"({r[3]} exact, {r[4]} similar text), {r[5]} prior assessments{share}. Now: {mode}.")
 
 
 def print_memory(conn: sqlite3.Connection, sector: str, runs: int = 3) -> None:
