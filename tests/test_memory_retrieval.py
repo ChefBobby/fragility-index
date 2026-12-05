@@ -97,6 +97,13 @@ def test_same_vendor_alone_needs_the_vendor_similarity_floor(conn, emb):
     assert [m.reason for m in run_retrieve(conn, emb, [item], loose)] == ["same_vendor"]
 
 
+def test_product_names_match_with_or_without_the_vendor_in_front(conn, emb):
+    add_kev(conn, "CVE-2099-0001", vendor="Acronis", product="Backup")
+    index_memory(conn, emb)
+    item = {"ref": "kev:CVE-2098-0001", "vendor": "Acronis", "product": "Acronis Backup", "name": "n"}
+    assert [m.reason for m in run_retrieve(conn, emb, [item], STRICT_VENDOR)] == ["same_product"]
+
+
 def test_ics_title_product_matches_a_kev_product(conn, emb):
     add_kev(conn, "CVE-2099-0001", vendor="Siemens", product="SIMATIC WinCC")
     index_memory(conn, emb)

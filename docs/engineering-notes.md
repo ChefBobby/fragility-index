@@ -493,3 +493,31 @@ Drupal Core and GeoServer items match their own earlier flaws as `same_product`.
 The same check applies whenever a new key type is added.
 
 *Fix: the commit that adds the `product` key.*
+
+---
+
+## 2026-12-04 · One product written with and without its vendor's name
+
+**What went wrong.** The same-product match missed a real pair. Two Acronis KEV entries
+name the same product differently: "Acronis Backup" in one and "Backup" in the other
+(vendor "Acronis" both times). Their product keys differed (`acronis|acronis backup`
+vs. `acronis|backup`), so the pair was labeled only `same_vendor`. It still matched,
+because it cleared the 0.82 vendor floor, but two differently worded flaws in one
+product could have scored under 0.82 and been dropped.
+
+**How we found it.** Reading the cyber `--memory-preview` after the vendor rule was
+added: an obviously same-product pair labeled `same_vendor`.
+
+**The fix.** Product names drop a leading vendor name before becoming keys
+("TYPO3 CMS" becomes `typo3|cms`, "WordPress Core" becomes `wordpress|core`). A
+product that is only the vendor's name ("UnrealIRCd" by UnrealIRCd) keeps it.
+- **In the catalog:** 141 of 1,814 KEV entries repeat the vendor in the product. 53
+  had more words after the vendor and were re-keyed (no re-embedding). The other 88
+  use just the vendor's name and didn't change.
+- **Checks:** a check of the whole database finds no stored key that differs from a
+  fresh rebuild. Tests cover both spellings.
+
+**Why it matters.** An exact key is only exact if the source spells it one way.
+CISA doesn't, so normalization has to absorb that.
+
+*Fix: the commit that adds `product_name` in `memory/documents.py`.*

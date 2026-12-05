@@ -120,10 +120,24 @@ def vendor_from_title(title: str | None, known: set[str]) -> str | None:
     return first if len(first) >= 3 else None
 
 
+def product_name(vendor: str, product: str | None) -> str | None:
+    """A product's name without its vendor in front: CISA writes "Acronis Backup" in one
+    entry and "Backup" in another (vendor Acronis both times). A product that is only the
+    vendor's name ("UnrealIRCd" by UnrealIRCd) keeps it."""
+    norm = normalize_name(product)
+    if norm and norm.startswith(vendor + " "):
+        norm = norm[len(vendor) + 1:]
+    return norm
+
+
 def product_keys(vendors: set[str], product: str | None) -> set[tuple[str, str]]:
     """("product", "vendor|product") for each vendor, product names normalized like vendors."""
-    norm = normalize_name(product)
-    return {("product", f"{v}|{norm}") for v in vendors} if norm else set()
+    keys = set()
+    for v in vendors:
+        name = product_name(v, product)
+        if name:
+            keys.add(("product", f"{v}|{name}"))
+    return keys
 
 
 def ics_product(title: str | None, vendor: str | None) -> str | None:

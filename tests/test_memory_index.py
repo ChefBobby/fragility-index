@@ -68,6 +68,15 @@ def test_names_normalize_so_variants_match(raw, expected):
     assert normalize_name(raw) == expected
 
 
+@pytest.mark.parametrize("vendor, product, expected", [
+    ("acronis", "Acronis Backup", "backup"), ("acronis", "Backup", "backup"),
+    ("typo3", "TYPO3 CMS", "cms"), ("unrealircd", "UnrealIRCd", "unrealircd"), ("php", "PHP", "php"),
+])
+def test_product_names_drop_the_vendor_in_front(vendor, product, expected):
+    from fragility_index.memory.documents import product_name
+    assert product_name(vendor, product) == expected
+
+
 def test_one_vendor_field_can_name_two_companies():
     assert vendor_keys("D-Link and TRENDnet") == {"d-link", "trendnet"}
 
