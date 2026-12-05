@@ -192,7 +192,8 @@ def build_cyber_db(path):
     return c
 
 
-def test_shadow_retrieval_never_changes_the_request_to_claude(tmp_path, emb):
+def test_shadow_retrieval_never_changes_the_request_to_claude(tmp_path, emb, monkeypatch):
+    monkeypatch.setenv("MEMORY_IN_PROMPT", "0")  # shadow mode
     now = datetime.now(timezone.utc)
     plain, with_memory = build_cyber_db(tmp_path / "a.db"), build_cyber_db(tmp_path / "b.db")
     index_memory(with_memory, emb)

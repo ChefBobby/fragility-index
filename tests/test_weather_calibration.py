@@ -136,27 +136,38 @@ def test_rescore_judges_afresh_and_says_why(conn):
 # --- Live checks (real model, real cost) ----------------------------------------------
 
 
-def live_score(conn, sector):
+@pytest.fixture(params=["memory_off", "memory_on"])
+def memory_mode(request, monkeypatch):
+    """Each live check runs twice: with the old prompt, and with the memory prompt (the
+    memory guide in the system prompt; the scenario's database indexed for real)."""
+    monkeypatch.setenv("MEMORY_IN_PROMPT", "1" if request.param == "memory_on" else "0")
+    return request.param
+
+
+def live_score(conn, sector, memory_mode="memory_off"):
     mark_sources_fresh(conn)  # as in real use: the collectors have just run
+    if memory_mode == "memory_on":
+        from fragility_index.memory.indexer import index_memory
+        index_memory(conn)  # real local model, so the scorer finds memory ready
     score_sector(conn, sector, settings=ScoringSettings.from_env())
     row = latest_score(conn, sector)
-    print(f"\n{sector}: {row['score']} ({row['level']}) {row['headline']} [${row['cost_usd']:.4f}]")
+    print(f"\n{sector} [{memory_mode}]: {row['score']} ({row['level']}) {row['headline']} [${row['cost_usd']:.4f}]")
     return row["score"]
 
 
 @live
-def test_live_routine_atlanta_thunderstorm_stays_normal(conn):
+def test_live_routine_atlanta_thunderstorm_stays_normal(conn, memory_mode):
     routine_atlanta_thunderstorm(conn)
-    assert live_score(conn, "transportation") <= ROUTINE_MAX
+    assert live_score(conn, "transportation", memory_mode) <= ROUTINE_MAX
 
 
 @live
-def test_live_winter_storm_moves_transportation(conn):
+def test_live_winter_storm_moves_transportation(conn, memory_mode):
     winter_storm_airports(conn)
-    assert live_score(conn, "transportation") >= MAJOR_MIN
+    assert live_score(conn, "transportation", memory_mode) >= MAJOR_MIN
 
 
 @live
-def test_live_winter_storm_outages_move_energy(conn):
+def test_live_winter_storm_outages_move_energy(conn, memory_mode):
     winter_storm_grid(conn)
-    assert live_score(conn, "energy") >= MAJOR_MIN
+    assert live_score(conn, "energy", memory_mode) >= MAJOR_MIN

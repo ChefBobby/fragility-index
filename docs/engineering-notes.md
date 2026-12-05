@@ -543,3 +543,34 @@ not the 11 the preview had shown an hour earlier, and we traced the difference.
 will do. Use one clock everywhere: UTC.
 
 *Fix: the commit that adds memory to the prompt (`MEMORY_IN_PROMPT`).*
+
+---
+
+## 2026-12-05 · The energy meter shifts when the prompt changes, even with no new facts
+
+**What we saw.** In the memory comparison, energy scored 6 / 6 without memory and
+8 / 8 with it, even though its memory driver *lowered* concern (past AZPS drops were
+revised away). In the live weather evals, the winter-storm grid scenario scored 62
+with the old prompt and 72 with the memory prompt. That scenario's database holds no
+past energy records, so memory matched nothing.
+
+**How we found it.** Comparing runs, then a diagnostic (4 energy calls, $0.058). Two
+runs with the memory section added to the system prompt but **no memory items**
+scored 8 and 8, the same as with full memory. So the shift comes from changing the
+prompt, not from the memory content.
+- The memory section says nothing about energy or about raising scores.
+- Transportation moved the other way under the same change (10 / 8 to 8 / 8), and
+  its routine and storm scenarios didn't move at all (10 and 68 both times).
+- Every run gave the same reasoning. Even the raises/lowers labels on identical
+  findings flip between runs.
+
+**What we did.** Nothing to fix in the instructions: calibration holds on both prompts
+(routine weather 10, storms 62–72, well past the 40 threshold). Memory was switched on
+as planned.
+
+**Why it matters.** Energy is the meter most sensitive to wording. Any prompt change
+can move it by a few points in the normal band, and by about 10 in a storm, without
+any change in the facts. When we tune energy, or swap models later (DeepSeek), compare
+several runs, not one. A single run can't tell a real effect from this sensitivity.
+
+*Commit: the one that switches `MEMORY_IN_PROMPT` on by default.*

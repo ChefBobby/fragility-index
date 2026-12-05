@@ -71,10 +71,24 @@ def answer(refs, effect="raises", headline="Siemens flaw under attack", finding=
                            confidence="medium", data_gaps=[])
 
 
-# --- Off by default -------------------------------------------------------------------------
+# --- Switch ------------------------------------------------------------------------------
 
 
-def test_memory_is_not_sent_unless_switched_on(conn, emb):
+def test_memory_is_on_by_default():
+    from fragility_index.memory.retrieve import MemorySettings
+    assert MemorySettings().in_prompt is True
+
+
+def test_without_an_index_the_meter_scores_exactly_as_before(conn, emb):
+    mark_sources_fresh(conn)
+    add_kev(conn, "CVE-2099-0200", added=TODAY)  # memory never indexed
+    state, client = run(conn, emb)
+    assert state["memory_on"] is False
+    assert client.requests[0]["system"] == scoring.CACHED_SYSTEM
+
+
+def test_shadow_mode_sends_nothing(conn, emb, monkeypatch):
+    monkeypatch.setenv("MEMORY_IN_PROMPT", "0")
     setup_cyber(conn, emb)
     state, client = run(conn, emb)
     request = client.requests[0]
@@ -161,7 +175,8 @@ def test_relying_on_a_prior_assessment_in_words_warns(text, warns):
     assert bool(found) is warns
 
 
-def test_memory_checks_only_run_when_memory_is_sent(conn, emb):
+def test_memory_checks_only_run_when_memory_is_sent(conn, emb, monkeypatch):
+    monkeypatch.setenv("MEMORY_IN_PROMPT", "0")
     setup_cyber(conn, emb)
     state, _ = run(conn, emb, FakeClient(result=answer(["kev:CVE-2099-0200"], finding="As previously assessed, x.")))
     assert not any("prior assessment" in w for w in state["warnings"])

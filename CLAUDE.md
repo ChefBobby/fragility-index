@@ -105,8 +105,9 @@ weight, daily spending cap.
 - **Shadow mode**: results go to `state["memory"]`, `memory_retrievals` and `retrieval_log`,
   never into `evidence`. A test asserts the request is identical with and without memory.
   Any memory failure is logged and scoring continues.
-- **Memory in the prompt (built 2026-12-05, `MEMORY_IN_PROMPT`, default off until the user
-  approves the comparison):**
+- **Memory in the prompt (on since 2026-12-05, `MEMORY_IN_PROMPT=0` for shadow mode):**
+  - On only if retrieval actually ran. With no index, or after a failure, the meter is
+    scored exactly as before memory existed.
   - Past records go inside the evidence as `memory_past_items`, with citable `memory:` refs.
   - Prior assessments go in a `<prior_assessments>` block after the evidence, with no refs.
   - The system prompt gets `MEMORY_GUIDE` appended (`CACHED_SYSTEM_WITH_MEMORY`).
@@ -118,7 +119,11 @@ weight, daily spending cap.
     run only when memory is sent.
   - `--compare-memory`: 2 runs without and 2 with per meter, written to
     `memory_comparisons` (never live). Comparison spend counts toward the daily cap.
-    First comparison: 2026-12-05, $0.21. Results are in the engineering notes and commit.
+    First comparison: 2026-12-05, $0.21. Memory moved no meter by more than 3 points.
+  - Energy is sensitive to any prompt change (+2 in normal, +10 in a storm scenario), even
+    with no memory items. Compare several runs before tuning energy. See the engineering
+    notes.
+  - The live weather evals run twice, with memory off and with memory on.
 
 **Scoring model and calls**
 - Default model: `claude-sonnet-5-5` (`SCORING_MODEL`), effort `medium`. Called via
@@ -275,22 +280,20 @@ python -m fragility_index.scheduler --compare-report        # latest comparison 
 ## Current status (2026-12-04)
 
 - All 5 collectors, alerts, provisional flags, the memory index and 4 scorers run every
-  15 minutes via launchd. Scoring runs as a LangGraph graph. 340 tests pass, 3 live tests
+  15 minutes via launchd. Scoring runs as a LangGraph graph. 342 tests pass, 6 live tests
   skip.
 - Memory backfilled: 2,156 items (KEV 1,814, awards 235, ICS 30, flags 24, alerts 19,
   assessments 18, FAA episodes 16). Shadow retrieval is logging and not yet sent to Claude.
-- Latest scores: cyber 30 (guarded), transportation 12 (normal), energy 6 (normal),
-  federal_response 12 (normal). Scoring spend about $0.16 so far, in 13 calls.
+- Memory is in the prompt (since 2026-12-05). All four meters were rescored with it:
+  cyber 27 (guarded), transportation 8, energy 8, federal_response 8 (normal). No
+  warnings.
 - New claim guardrails, run over all saved scores: no warnings. Latest transportation
   rescore (after the citation fix): no warnings at all.
 - Provisional flags so far: 9 operator drops and 4 reported zeros, most revised away.
   No national drops.
-- Latest commit: see `git log`. Engineering notes hold 21 entries.
+- Latest commit: see `git log`. Engineering notes hold 22 entries.
 
 **Next up / open items**
-- Memory in the prompt is built and compared. Waiting on user approval to switch
-  `MEMORY_IN_PROMPT` on by default, re-run the live weather evals, and rescore all four
-  meters.
 - Dashboard (meters, change lines, flagged-not-scored, alerts, evidence).
 - Combined Fragility Index display (`agents/index.py` computes it).
 - Confirmation sources for provisional flags (outage trackers, Cloudflare Radar).

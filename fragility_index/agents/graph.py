@@ -152,9 +152,12 @@ def context(state: MeterState, runtime: Runtime[ScoringContext]) -> dict[str, An
         if row is not None:
             others[other] = {"score": row["score"], "level": row["level"], "scored_at": row["scored_at"]}
     previous = latest_score(conn, sector)
-    memory_on = MemorySettings.from_env().in_prompt
-    memory = _shadow_memory(state, runtime, evidence, previous, sent=memory_on)
-    memory_prompt = memory_for_prompt(memory["match_list"]) if memory_on and memory else None
+    wanted = MemorySettings.from_env().in_prompt
+    memory = _shadow_memory(state, runtime, evidence, previous, sent=wanted)
+    # On only if retrieval actually ran: with no index, or after a failure, the meter is
+    # scored exactly as it was before memory existed (old prompt, no memory guide).
+    memory_on = wanted and memory is not None
+    memory_prompt = memory_for_prompt(memory["match_list"]) if memory_on else None
     return {"previous": previous, "evidence": evidence, "other_meters": others,
             "memory": memory, "memory_on": memory_on, "memory_prompt": memory_prompt}
 

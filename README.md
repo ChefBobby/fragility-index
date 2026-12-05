@@ -208,7 +208,7 @@ credentials, scoring jobs are recorded as skipped and spend nothing.
 | `DECAY_FRACTION` | `0.25` | share of the distance to the resting level per decay |
 | `DECAY_RESTING_SCORE` | `10` | where decay heads |
 
-## Memory (RAG, shadow mode)
+## Memory (RAG)
 
 Memory answers "has something like this happened before?" for each new item a meter
 sees (spec section 9.3).
@@ -248,13 +248,13 @@ It never offers:
 
 Caps: 3 matches per item, 12 per run, 240 characters per snippet.
 
-**Shadow mode.** Results are logged (the `memory_retrievals` and `retrieval_log`
-tables and the log file) but **not sent to Claude**. A test proves the request to
-the model is unchanged. They'll be added to the prompt in a separate change, with a
-rescore, once the logged results have been reviewed.
+**Logging.** Every retrieval is logged (the `memory_retrievals` and `retrieval_log`
+tables and the log file), whether or not it's sent. In shadow mode
+(`MEMORY_IN_PROMPT=0`), a test proves the request to the model is unchanged.
 
-**Memory in the prompt** (`MEMORY_IN_PROMPT=1`; off until the comparison below is
-approved). The model gets two blocks:
+**Memory in the prompt** (on since 2026-12-05; `MEMORY_IN_PROMPT=0` returns to shadow
+mode). If memory isn't indexed or retrieval fails, a meter is scored exactly as before
+memory existed. The model gets two blocks:
 - **Past records**, inside the evidence as `memory_past_items`. Each has a citable
   `memory:` ref, the new item it relates to, why it matched, and when. History can
   make a current item more or less concerning, but it **never raises the score on
@@ -294,7 +294,7 @@ python -m fragility_index.scheduler --only memory_index     # index now
 | Setting | Default | Meaning |
 |---------|---------|---------|
 | `MEMORY_ENABLED` | `1` | `0` turns shadow retrieval off |
-| `MEMORY_IN_PROMPT` | `0` | `1` sends memory to the model (shadow mode otherwise) |
+| `MEMORY_IN_PROMPT` | `1` | `0` goes back to shadow mode (retrieval logged, nothing sent) |
 | `MEMORY_PER_ITEM` | `3` | matches per new item |
 | `MEMORY_PER_RUN` | `12` | matches per scoring run |
 | `MEMORY_SNIPPET_CHARS` | `240` | snippet length |
@@ -370,7 +370,7 @@ fragility-index/
 │   ├── collectors/
 │   ├── storage/
 │   ├── agents/
-│   ├── memory/        # RAG: memory items, local embeddings, retrieval (shadow mode)
+│   ├── memory/        # RAG: memory items, local embeddings, retrieval
 │   └── dashboard/
 ├── tests/             # automated tests
 ├── data/              # local data (not committed)

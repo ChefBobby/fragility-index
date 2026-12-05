@@ -74,9 +74,9 @@ _CVE = re.compile(r"CVE-\d{4}-\d{4,}", re.I)
 @dataclass(frozen=True)
 class MemorySettings:
     enabled: bool = True
-    # Send memory to the model? Off until the with/without comparison is approved; until
-    # then retrieval runs in shadow mode only.
-    in_prompt: bool = False
+    # Send memory to the model (on since 2026-12-05, after the with/without comparison).
+    # MEMORY_IN_PROMPT=0 goes back to shadow mode: retrieval logged, nothing sent.
+    in_prompt: bool = True
     per_item: int = 3
     per_run: int = 12
     snippet_chars: int = 240
@@ -94,7 +94,7 @@ class MemorySettings:
     def from_env(cls) -> MemorySettings:
         return cls(
             enabled=get_setting("MEMORY_ENABLED", "1") not in ("0", "false", "no", "off"),
-            in_prompt=get_setting("MEMORY_IN_PROMPT", "0") not in ("0", "false", "no", "off"),
+            in_prompt=get_setting("MEMORY_IN_PROMPT", "1") not in ("0", "false", "no", "off"),
             per_item=int(get_float_setting("MEMORY_PER_ITEM", 3)),
             per_run=int(get_float_setting("MEMORY_PER_RUN", 12)),
             snippet_chars=int(get_float_setting("MEMORY_SNIPPET_CHARS", 240)),
