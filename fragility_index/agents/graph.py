@@ -15,8 +15,9 @@ How it fits together, in plain words:
 
   tagger     snapshot, diff against the bookmark, labels (code rules, no model)
   decay      quiet-day decay or stop (code, $0)
-  context    new items, previous score, baselines, other meters' state (code;
-             the memory store / RAG plugs in here later)
+  context    new items, previous score, baselines, other meters' state (code), and
+             memory: similar past items for each new item (SHADOW MODE: logged and
+             kept in state["memory"], never added to the evidence the model sees)
   analyst    the Claude call: cached prompt, server-side fallback, structured output
   guardrail  citation, wording and claim checks; code writes the change line
   save       store the score and its cost, log, move the bookmark
@@ -57,6 +58,7 @@ from fragility_index.agents.pricing import estimate_cost_usd
 from fragility_index.agents.prompts import build_user_message
 from fragility_index.agents.tagger import tag_items
 from fragility_index.collectors.base import CollectResult, SkipRun
+from fragility_index.memory.retrieve import shadow_retrieve
 from fragility_index.storage.database import (
     get_state,
     latest_score,
@@ -77,6 +79,7 @@ class ScoringContext:
     conn: sqlite3.Connection
     settings: scoring.ScoringSettings
     client: Any = None  # None: create a real Anthropic client when the analyst runs
+    embedder: Any = None  # None: the local embedding model, loaded only if needed
 
 
 class MeterState(TypedDict, total=False):
@@ -93,6 +96,7 @@ class MeterState(TypedDict, total=False):
     previous: sqlite3.Row | None
     other_meters: dict[str, dict[str, Any]]  # collected, NOT sent to the model yet
     evidence: dict[str, Any]
+    memory: dict[str, Any] | None  # shadow retrieval summary; NOT sent to the model yet
     # analyst
     response: Any
     assessment: MeterAssessment
@@ -143,7 +147,25 @@ def context(state: MeterState, runtime: Runtime[ScoringContext]) -> dict[str, An
         row = latest_score(conn, other) if other != sector else None
         if row is not None:
             others[other] = {"score": row["score"], "level": row["level"], "scored_at": row["scored_at"]}
-    return {"previous": latest_score(conn, sector), "evidence": evidence, "other_meters": others}
+    previous = latest_score(conn, sector)
+    return {"previous": previous, "evidence": evidence, "other_meters": others,
+            "memory": _shadow_memory(state, runtime, evidence, previous)}
+
+
+def _shadow_memory(state: MeterState, runtime: Runtime[ScoringContext], evidence: dict[str, Any],
+                   previous: sqlite3.Row | None) -> dict[str, Any] | None:
+    """Memory in shadow mode: look up and log similar past items. Reads the evidence,
+    never changes it. Optional: any failure is logged and scoring carries on."""
+    try:
+        all_new = [state["snapshot"].items[k] for k in state["changes"].added if k in state["snapshot"].items]
+        return shadow_retrieve(runtime.context.conn, state["sector"], evidence, all_new,
+                               previous["id"] if previous is not None else None,
+                               embedder=runtime.context.embedder, now=state["now"])
+    except Exception as exc:  # memory must never stop a score
+        logging.getLogger("fragility_index.memory").warning(
+            "memory_%s: shadow retrieval failed (%s: %s); scoring unaffected",
+            state["sector"], type(exc).__name__, exc)
+        return None
 
 
 def analyst(state: MeterState, runtime: Runtime[ScoringContext]) -> dict[str, Any]:
@@ -326,11 +348,11 @@ SCORING_GRAPH = build_scoring_graph()
 
 
 def run_scoring(conn: sqlite3.Connection, sector: str, *, client: Any, settings: scoring.ScoringSettings,
-                now: datetime, rescore: bool) -> MeterState:
+                now: datetime, rescore: bool, embedder: Any = None) -> MeterState:
     """Run the graph for one meter and return its final state."""
     return SCORING_GRAPH.invoke(
         {"sector": sector, "now": now, "rescore": rescore},
-        context=ScoringContext(conn=conn, settings=settings, client=client),
+        context=ScoringContext(conn=conn, settings=settings, client=client, embedder=embedder),
     )
 
 

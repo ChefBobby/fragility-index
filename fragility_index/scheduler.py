@@ -6,6 +6,8 @@ Usage:
     python -m fragility_index.scheduler --only faa_status
     python -m fragility_index.scheduler --status   # show when each last ran
     python -m fragility_index.scheduler --rescore transportation   # re-judge a meter
+    python -m fragility_index.scheduler --memory cyber          # what shadow retrieval logged
+    python -m fragility_index.scheduler --memory-preview cyber  # try retrieval now (writes nothing)
 """
 
 from __future__ import annotations
@@ -154,6 +156,60 @@ def print_status(conn: sqlite3.Connection) -> None:
     print_costs(conn, now)
     print()
     print_flags(conn)
+    print()
+    print_memory_status(conn)
+
+
+def print_memory_status(conn: sqlite3.Connection) -> None:
+    """How much memory holds, and how often shadow retrieval matched (7 days)."""
+    kinds = conn.execute(
+        "SELECT kind, COUNT(*), SUM(model IS NOT NULL) FROM memory_docs GROUP BY kind ORDER BY kind").fetchall()
+    total = sum(k[1] for k in kinds)
+    embedded = sum(k[2] or 0 for k in kinds)
+    detail = ", ".join(f"{k[0]} {k[1]}" for k in kinds) or "empty (runs with the next memory_index job)"
+    print(f"MEMORY  {total} items, {embedded} embedded: {detail}")
+    since = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    r = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(items), 0), COALESCE(SUM(matches), 0), COALESCE(SUM(exact_matches), 0), "
+        "COALESCE(SUM(similar_matches), 0), COALESCE(SUM(prior_assessments), 0) FROM memory_retrievals "
+        "WHERE run_at >= ?", (since,)).fetchone()
+    share = f" ({100 * r[5] / r[2]:.0f}% of matches)" if r[2] else ""
+    print(f"  Shadow retrieval, 7 days: {r[0]} runs, {r[1]} new items, {r[2]} matches "
+          f"({r[3]} exact, {r[4]} similar text), {r[5]} prior assessments{share}. "
+          "Not sent to the model.")
+
+
+def print_memory(conn: sqlite3.Connection, sector: str, runs: int = 3) -> None:
+    """The latest shadow retrieval runs for a meter, match by match."""
+    from fragility_index.memory.retrieve import Match
+
+    rows = conn.execute("SELECT * FROM memory_retrievals WHERE sector = ? ORDER BY id DESC LIMIT ?",
+                        (sector, runs)).fetchall()
+    if not rows:
+        print(f"No shadow retrieval logged for {sector} yet (it runs when the meter next sees new items). "
+              f"Try --memory-preview {sector}.")
+        return
+    for run in rows:
+        print(f"{run['run_at']}  {sector}: {run['items']} new items, {run['matches']} matches "
+              f"({run['exact_matches']} exact, {run['similar_matches']} similar text), "
+              f"{run['prior_assessments']} prior assessments")
+        for m in conn.execute("SELECT * FROM retrieval_log WHERE retrieval_id = ? ORDER BY id", (run["id"],)):
+            match = Match(m["item_ref"], m["rank"], m["match_doc_id"], m["match_kind"], bool(m["prior_assessment"]),
+                          m["reason"], m["similarity"], m["occurred_at"], m["snippet"])
+            sim = f"{match.similarity:.2f}" if match.similarity is not None else "  - "
+            tag = "  [PRIOR ASSESSMENT, not evidence]" if match.prior_assessment else ""
+            print(f"  {match.item_ref}  {match.rank}. {match.reason:<15} sim {sim}  {match.snippet}{tag}")
+        print()
+
+
+def print_memory_preview(conn: sqlite3.Connection, sector: str) -> None:
+    from fragility_index.memory.retrieve import format_matches, preview
+
+    items, matches = preview(conn, sector)
+    assessments = sum(m.prior_assessment for m in matches)
+    print(f"PREVIEW {sector} (as if every recent item were new; nothing logged, nothing sent to the model)")
+    print(f"{len(items)} items, {len(matches)} matches, {assessments} prior assessments\n")
+    print("\n".join(format_matches(items, matches)))
 
 
 def print_flags(conn: sqlite3.Connection) -> None:
@@ -224,12 +280,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--status", action="store_true", help="show the last run of each collector")
     parser.add_argument("--rescore", action="append", metavar="SECTOR",
                         help="re-judge a meter from scratch (e.g. after changing its instructions)")
+    parser.add_argument("--memory", metavar="SECTOR", help="show what shadow retrieval logged for a meter")
+    parser.add_argument("--memory-preview", metavar="SECTOR",
+                        help="try retrieval now on a meter's recent items (writes nothing)")
     args = parser.parse_args(argv)
 
     conn = connect()
     try:
         if args.status:
             print_status(conn)
+            return 0
+        for sector in filter(None, (args.memory, args.memory_preview)):
+            from fragility_index.agents.evidence import SECTORS
+
+            if sector not in SECTORS:
+                parser.error(f"unknown sector {sector!r}; choose from {SECTORS}")
+        if args.memory:
+            print_memory(conn, args.memory)
+            return 0
+        if args.memory_preview:
+            print_memory_preview(conn, args.memory_preview)
             return 0
 
         setup_logging()

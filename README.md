@@ -208,6 +208,76 @@ credentials, scoring jobs are recorded as skipped and spend nothing.
 | `DECAY_FRACTION` | `0.25` | share of the distance to the resting level per decay |
 | `DECAY_RESTING_SCORE` | `10` | where decay heads |
 
+## Memory (RAG, shadow mode)
+
+Memory answers "has something like this happened before?" for each new item a meter
+sees (spec section 9.3).
+
+**The idea, in plain words.** An *embedding* is a list of numbers that stands for
+what a piece of text means. Texts with similar meanings get similar numbers, even
+when they share no words. A *vector store* keeps those lists and finds the nearest
+ones to a new item. Here the vector store is a table inside the same SQLite database
+([sqlite-vec](https://github.com/asg017/sqlite-vec)), so there's no extra server.
+
+**What's remembered** (`fragility_index/memory/documents.py`):
+- the full KEV catalog
+- ICS advisories
+- contracts that pass the filters
+- FAA episodes (an airport's ground stop or delay from start to end, grouped from
+  the 15-minute snapshots)
+- provisional flags and alerts
+- each saved score's headline and explanation
+
+Past score explanations are **prior assessments, not evidence**, and are marked that
+way everywhere. EIA hourly numbers aren't embedded; the flags mark the notable hours.
+
+**How retrieval works** (`memory/retrieve.py`). For each new item:
+1. **Exact matches first**, plain SQL: same CVE, then same threat actor, vendor,
+   contract recipient, airport or grid operator. Vendor and recipient names are
+   normalized, so "QNAP Systems, Inc." matches "QNAP".
+2. **Similar text second**: the nearest embeddings that score at least 0.86. The
+   small model scores everything high: unrelated items average 0.62.
+
+It never offers:
+- anything already in the run's evidence
+- alerts about the new items
+- the meter's latest score
+- a prior assessment written after the item began (that assessment judged the same item)
+
+Caps: 3 matches per item, 12 per run, 240 characters per snippet.
+
+**Shadow mode.** Results are logged (the `memory_retrievals` and `retrieval_log`
+tables and the log file) but **not sent to Claude**. A test proves the request to
+the model is unchanged. They'll be added to the prompt in a separate change, with a
+rescore, once the logged results have been reviewed.
+
+**The embedding model** is local: fastembed with `BAAI/bge-small-en-v1.5` (ONNX, no
+PyTorch, no API key, $0).
+- **Model files:** a 64 MB download on first use, stored in `data/models`.
+- **Quiet runs:** the `memory_index` job runs every 15 minutes, just before the
+  scorers, and embeds only new or changed items. With nothing new it takes about
+  0.3 s and never loads the model.
+- **When it embeds:** 2 CPU threads at lowered priority, about 550 MB of RAM while
+  running, released when the run ends.
+- **The first run (backfill):** 2,156 items in 74 s on an M1 Max.
+
+```bash
+python -m fragility_index.scheduler --memory cyber          # what shadow retrieval logged
+python -m fragility_index.scheduler --memory-preview cyber  # try it now on recent items (writes nothing)
+python -m fragility_index.scheduler --only memory_index     # index now
+```
+
+`--status` shows memory size and how often matches were prior assessments.
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `MEMORY_ENABLED` | `1` | `0` turns shadow retrieval off |
+| `MEMORY_PER_ITEM` | `3` | matches per new item |
+| `MEMORY_PER_RUN` | `12` | matches per scoring run |
+| `MEMORY_SNIPPET_CHARS` | `240` | snippet length |
+| `MEMORY_MIN_SIMILARITY` | `0.86` | floor for similar-text matches (measured, see engineering notes) |
+| `MEMORY_THREADS` | `2` | CPU threads for the embedding model |
+
 ## Engineering notes
 
 Problems that real data or testing caught, how they were found and fixed, and why
@@ -255,6 +325,7 @@ python -m fragility_index.scheduler --status            # last runs, fallbacks a
 python -m fragility_index.scheduler                     # run whatever is due
 python -m fragility_index.scheduler --all               # run everything now
 python -m fragility_index.scheduler --only faa_status   # run one job (e.g. score_cyber)
+python -m fragility_index.scheduler --memory-preview cyber  # memory matches for recent items
 
 pytest                                                  # run the tests (no internet needed)
 ```
@@ -275,6 +346,7 @@ fragility-index/
 │   ├── collectors/
 │   ├── storage/
 │   ├── agents/
+│   ├── memory/        # RAG: memory items, local embeddings, retrieval (shadow mode)
 │   └── dashboard/
 ├── tests/             # automated tests
 ├── data/              # local data (not committed)

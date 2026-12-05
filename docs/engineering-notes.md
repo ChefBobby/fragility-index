@@ -380,3 +380,79 @@ INC." becomes "amentum services"). Tests cover each case.
 like this has happened before". That's the most misleading answer memory could give.
 
 *Fix: the commit that adds `fragility_index/memory/` (store, embedder, indexer).*
+
+---
+
+## 2026-12-04 · Memory echoing the assessment that judged the same item
+
+**What went wrong.** The first retrieval preview on real data matched six of ten
+cyber items to the same past score: the Dec 4 cyber assessment, as a "same CVE"
+match. That assessment had cited those very KEV entries. Transportation did the same
+thing: the SNA closure matched three assessments that had been written *while that
+closure was going on*. That isn't history. It's the system's own opinion of the same
+item, and it would crowd out real past events.
+
+**How we found it.** We ran `--memory-preview` on every meter after the backfill and
+read every match.
+
+**The fix.** A prior assessment counts only if it was written before the new item
+began (before the KEV entry's date added, or before the FAA episode started). In live
+use a truly new item can't have been assessed yet, but a rescore, or a long FAA
+episode, would hit this every time. A test checks that the earlier assessment is
+still found and the echo is not. After the fix the cyber preview showed real
+same-vendor history instead (older Rejetto, Drupal and GeoServer flaws).
+
+**Why it matters.** It's the "evidence over authority" rule seen from the memory
+side. A meter that reads its own past opinion of an item as support for that item is
+just agreeing with itself. The user's rule for the next step, that prior assessments
+are labeled and can never be cited, rests on this.
+
+*Fix: the commit that adds shadow retrieval (`memory/retrieve.py`).*
+
+---
+
+## 2026-12-04 · A similarity floor that let in unrelated items
+
+**What went wrong.** Similar-text matching had a floor of 0.80 (on a scale where 1
+means the same meaning). In the first preview, "WAGO OS Linux" matched "Subnet
+Solutions PowerSYSTEM Center" at 0.83. They're two different industrial products
+with nothing in common.
+
+**How we found it.** We measured the scores across the real memory (2,156 items, 20,000
+random pairs). The small local model gives everything high scores. Unrelated items
+average 0.62, and the top 1% of random pairs already reach 0.79. So 0.80 let about
+20 weak matches through for every item looked up. Reading sample pairs by band:
+0.80–0.84 is "same big vendor, different product", 0.84–0.88 "same product family"
+(Chromium V8 vs. WebGL, Cisco IOS vs. IOS XE), and above 0.88 near-duplicates.
+
+**The fix.** The default floor is now 0.86 (`MEMORY_MIN_SIMILARITY`), above about
+99.5% of random pairs. Exact-key matches (same CVE, vendor, airport ...) don't use
+the floor. Their similarity score only orders them.
+
+**Why it matters.** A similarity score only means something relative to its own
+model. A number borrowed from another model, or from intuition, gives you noise that
+looks like insight. If the embedding model changes, measure again.
+
+*Fix: the commit that adds shadow retrieval (`memory/retrieve.py`).*
+
+---
+
+## 2026-12-04 · Memory repeating what the model can already see
+
+**What went wrong.** The energy preview's top memory match was the open AZPS drop
+flag. That flag is already in the same run's evidence, under the provisional hours.
+Memory was showing the model the same fact twice, once as "the past".
+
+**How we found it.** The same preview read-through. The flag's period was *later*
+than the hours being judged, which gave it away.
+
+**The fix.** Nothing whose ref appears anywhere in the run's evidence is offered as
+memory. Before, only the new items themselves were excluded. With the fix, energy
+memory shows the *past* AZPS drops instead, all revised away. That's the base-rate
+context memory is for: this operator's provisional drops are usually reporting
+glitches. A test checks it.
+
+**Why it matters.** Saying the same fact twice makes it look more important, which
+quietly inflates a score. Memory should add only what the model doesn't already have.
+
+*Fix: the commit that adds shadow retrieval (`memory/retrieve.py`).*

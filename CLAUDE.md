@@ -80,6 +80,32 @@ weight, daily spending cap.
   warning filtered; tracing is off (no `LANGSMITH_*` settings).
 
 
+**Memory / RAG (`fragility_index/memory/`, spec 9.3, built 2026-12-04)**
+- Vector store: sqlite-vec `vec0` table (`memory_vec`, cosine) inside `data/fragility.db`.
+  `memory_docs` and `memory_keys` are ordinary tables. The memory code loads the extension
+  and creates the vec table.
+- Embeddings: local fastembed + `BAAI/bge-small-en-v1.5` (384 dims), chosen over Voyage
+  (no key, $0). Loaded only when something needs embedding. 2 threads, `os.nice(10)`,
+  model files in `data/models`. The `Embedder` interface allows a Voyage swap plus a re-embed.
+- Remembered: full KEV catalog, ICS advisories (no full text), contracts that pass the
+  filters, FAA episodes (grouped snapshots, restricted closures skipped), provisional
+  flags, alerts, and non-decay scores (kind `assessment`). Not remembered: EIA hourly rows.
+- `memory_index` job runs every 15 minutes, before the scorers. It embeds only new or
+  changed text.
+- Retrieval, in the context node:
+  - Exact keys first: same_cve > same_actor > same_vendor > same_recipient > same_airport
+    > same_operator.
+  - Then similar text at 0.86 or higher (measured: random pairs average 0.62).
+  - Caps: 3 matches per item, 12 per run (round-robin), 240-character snippets.
+  - Excluded: any ref already in the evidence, alerts about new items, the meter's latest
+    score, and a prior assessment written on or after the item began (an echo).
+- **Shadow mode**: results go to `state["memory"]`, `memory_retrievals` and `retrieval_log`,
+  never into `evidence`. A test asserts the request is identical with and without memory.
+  Any memory failure is logged and scoring continues.
+- **User rule for the memory-in-prompt step:** past score explanations are labeled as
+  *prior assessments, not evidence*, in their own section with no citable refs. A test must
+  show that citing one is rejected. The shadow log already marks them (`prior_assessment`).
+
 **Scoring model and calls**
 - Default model: `claude-sonnet-5-5` (`SCORING_MODEL`), effort `medium`. Called via
   `client.beta.messages.parse` with structured output (`MeterAssessment`), the
@@ -204,6 +230,8 @@ python -m fragility_index.scheduler --all | --only NAME     # force jobs
 python -m fragility_index.scheduler --status                # jobs, cost, flags
 python -m fragility_index.scheduler --rescore SECTOR        # re-judge after an instructions change
 python -m fragility_index.agents.graph                      # print the scoring graph (Mermaid)
+python -m fragility_index.scheduler --memory SECTOR         # shadow retrieval results, logged
+python -m fragility_index.scheduler --memory-preview SECTOR # retrieval on recent items now (no writes)
 ```
 
 ## Layout
@@ -219,32 +247,39 @@ python -m fragility_index.agents.graph                      # print the scoring 
   - `assessment.py`: schema, checks, change line
   - `guardrails.py`: confirmed, linked and coordinated claim checks
   - `provisional.py`, `alerts.py`, `faa_regions.py`, `index.py`, `pricing.py`
+- `fragility_index/memory/`: documents (memory items, name normalization), embedder,
+  store (sqlite-vec), indexer (`memory_index` job), retrieve (shadow retrieval, preview).
 - `fragility_index/filters.py`: contract and agency filters.
 - `fragility_index/storage/database.py`: SQLite at `data/fragility.db`, MIGRATIONS
   and helpers.
 - `fragility_index/scheduler.py`, `launchd.py`: the automation.
 - `fragility_index/dashboard/`: empty (not built yet).
-- `tests/helpers.py`: FakeClient and data builders.
+- `tests/helpers.py`: FakeClient, FakeEmbedder and data builders.
 
 ## Current status (2026-12-04)
 
-- All 5 collectors, alerts, provisional flags and 4 scorers run every 15 minutes via
-  launchd. Scoring now runs as a LangGraph graph. 281 tests pass, 3 live tests skip.
+- All 5 collectors, alerts, provisional flags, the memory index and 4 scorers run every
+  15 minutes via launchd. Scoring runs as a LangGraph graph. 313 tests pass, 3 live tests
+  skip.
+- Memory backfilled: 2,156 items (KEV 1,814, awards 235, ICS 30, flags 24, alerts 19,
+  assessments 18, FAA episodes 16). Shadow retrieval is logging and not yet sent to Claude.
 - Latest scores: cyber 30 (guarded), transportation 12 (normal), energy 6 (normal),
   federal_response 12 (normal). Scoring spend about $0.16 so far, in 13 calls.
 - New claim guardrails, run over all saved scores: no warnings. Latest transportation
   rescore (after the citation fix): no warnings at all.
 - Provisional flags so far: 9 operator drops and 4 reported zeros, most revised away.
   No national drops.
-- Latest commit: see `git log`. Engineering notes hold 14 entries.
+- Latest commit: see `git log`. Engineering notes hold 18 entries.
 
 **Next up / open items**
+- Review shadow retrieval results (`--memory SECTOR`, `--status`), then add memory to the
+  prompt in a separate change with a rescore. Follow the prior-assessment rule above.
 - Dashboard (meters, change lines, flagged-not-scored, alerts, evidence).
 - Combined Fragility Index display (`agents/index.py` computes it).
 - Confirmation sources for provisional flags (outage trackers, Cloudflare Radar).
 - Tune flag thresholds after a week of firing-rate data (around 2026-12-11).
 - Replace the reconstructed spec rules above with the spec's own wording.
-- Spec 9 pieces still to build: memory store / RAG (next, plugs into the context
-  node), cheap-model tagger for `untagged` items, cluster watcher (with cross-meter
-  context sent to the model, on purpose and tested), review queue (reads scores whose
-  `warnings_json` is not empty), collectors as MCP tools, DeepSeek analyst.
+- Spec 9 pieces still to build: cheap-model tagger for `untagged` items, cluster
+  watcher (with cross-meter context sent to the model, on purpose and tested), review
+  queue (reads scores whose `warnings_json` is not empty), collectors as MCP tools,
+  DeepSeek analyst.
