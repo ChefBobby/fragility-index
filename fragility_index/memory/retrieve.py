@@ -35,7 +35,7 @@ import logging
 import re
 import sqlite3
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
@@ -74,6 +74,9 @@ _CVE = re.compile(r"CVE-\d{4}-\d{4,}", re.I)
 @dataclass(frozen=True)
 class MemorySettings:
     enabled: bool = True
+    # Send memory to the model? Off until the with/without comparison is approved; until
+    # then retrieval runs in shadow mode only.
+    in_prompt: bool = False
     per_item: int = 3
     per_run: int = 12
     snippet_chars: int = 240
@@ -91,6 +94,7 @@ class MemorySettings:
     def from_env(cls) -> MemorySettings:
         return cls(
             enabled=get_setting("MEMORY_ENABLED", "1") not in ("0", "false", "no", "off"),
+            in_prompt=get_setting("MEMORY_IN_PROMPT", "0") not in ("0", "false", "no", "off"),
             per_item=int(get_float_setting("MEMORY_PER_ITEM", 3)),
             per_run=int(get_float_setting("MEMORY_PER_RUN", 12)),
             snippet_chars=int(get_float_setting("MEMORY_SNIPPET_CHARS", 240)),
@@ -302,7 +306,7 @@ def _neg_time(value: str | None) -> str:
 
 def shadow_retrieve(conn: sqlite3.Connection, sector: str, evidence: dict[str, Any], all_new: list[dict[str, Any]],
                     latest_score_id: int | None, embedder: Embedder | None = None,
-                    now: datetime | None = None) -> dict[str, Any] | None:
+                    now: datetime | None = None, sent: bool = False) -> dict[str, Any] | None:
     """Find and LOG memory for this run's new items. Never touches the evidence.
     Returns a summary for the graph state, or None when memory isn't set up."""
     settings = MemorySettings.from_env()
@@ -314,17 +318,18 @@ def shadow_retrieve(conn: sqlite3.Connection, sector: str, evidence: dict[str, A
     items = evidence.get("new_since_last_score") or []
     exclude = excluded_doc_ids(conn, all_new, latest_score_id) | collect_refs(evidence)
     matches = retrieve(conn, items, embedder, settings, exclude=exclude) if items else []
-    summary = log_retrieval(conn, sector, len(items), matches, now)
+    summary = log_retrieval(conn, sector, len(items), matches, now, note="sent to the model" if sent else "shadow")
     log.info(
-        "memory_%s (shadow, not sent to the model): %d new items, %d matches (%d exact, %d similar text), "
-        "%d prior assessments", sector, len(items), summary["matches"], summary["exact_matches"],
+        "memory_%s (%s): %d new items, %d matches (%d exact, %d similar text), "
+        "%d prior assessments", sector, "sent to the model" if sent else "shadow, not sent to the model",
+        len(items), summary["matches"], summary["exact_matches"],
         summary["similar_matches"], summary["prior_assessments"],
     )
     return {**summary, "match_list": [asdict(m) for m in matches]}
 
 
 def log_retrieval(conn: sqlite3.Connection, sector: str, item_count: int, matches: list[Match],
-                  now: datetime | None = None) -> dict[str, Any]:
+                  now: datetime | None = None, note: str | None = None) -> dict[str, Any]:
     summary = {
         "items": item_count,
         "matches": len(matches),
@@ -336,8 +341,8 @@ def log_retrieval(conn: sqlite3.Connection, sector: str, item_count: int, matche
     with conn:
         rid = conn.execute(
             "INSERT INTO memory_retrievals (run_at, sector, items, matches, exact_matches, similar_matches, "
-            "prior_assessments) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (run_at, sector, *summary.values()),
+            "prior_assessments, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (run_at, sector, *summary.values(), note),
         ).lastrowid
         conn.executemany(
             "INSERT INTO retrieval_log (retrieval_id, item_ref, rank, match_doc_id, match_kind, prior_assessment, "
@@ -346,6 +351,25 @@ def log_retrieval(conn: sqlite3.Connection, sector: str, item_count: int, matche
               m.occurred_at, m.snippet) for m in matches],
         )
     return {"retrieval_id": rid, **summary}
+
+
+# --- What the model is sent (MEMORY_IN_PROMPT) ---------------------------------------
+
+MEMORY_REF_PREFIX = "memory:"
+
+
+def memory_for_prompt(match_list: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Split matches into the two blocks the model sees:
+      past_items         past records, each with a citable `memory:` ref
+      prior_assessments  this system's earlier judgments: NO ref, so they can't be cited"""
+    past, prior = [], []
+    for m in match_list:
+        entry = {"related_to": m["item_ref"], "date": (m["occurred_at"] or "")[:10], "summary": m["snippet"]}
+        if m["prior_assessment"]:
+            prior.append(entry)
+        else:
+            past.append({"ref": MEMORY_REF_PREFIX + m["doc_id"], "match": m["reason"].replace("_", " "), **entry})
+    return {"past_items": past, "prior_assessments": prior}
 
 
 # --- Reviewing results (scheduler --memory / --memory-preview) ------------------------
@@ -361,7 +385,7 @@ def preview(conn: sqlite3.Connection, sector: str, embedder: Embedder | None = N
     embedder = embedder or default_embedder()
     if not memory_ready(conn, embedder.name):
         raise RuntimeError("memory is empty: run `python -m fragility_index.scheduler --only memory_index` first")
-    today = datetime.now().astimezone().date()
+    today = datetime.now(timezone.utc).date()  # the scorers' day (UTC), so the same items count
     snapshot = build_snapshot(conn, sector, today)
     changes = diff(snapshot, None, today)
     evidence = build_evidence(conn, snapshot, changes, today)

@@ -105,9 +105,20 @@ weight, daily spending cap.
 - **Shadow mode**: results go to `state["memory"]`, `memory_retrievals` and `retrieval_log`,
   never into `evidence`. A test asserts the request is identical with and without memory.
   Any memory failure is logged and scoring continues.
-- **User rule for the memory-in-prompt step:** past score explanations are labeled as
-  *prior assessments, not evidence*, in their own section with no citable refs. A test must
-  show that citing one is rejected. The shadow log already marks them (`prior_assessment`).
+- **Memory in the prompt (built 2026-12-05, `MEMORY_IN_PROMPT`, default off until the user
+  approves the comparison):**
+  - Past records go inside the evidence as `memory_past_items`, with citable `memory:` refs.
+  - Prior assessments go in a `<prior_assessments>` block after the evidence, with no refs.
+  - The system prompt gets `MEMORY_GUIDE` appended (`CACHED_SYSTEM_WITH_MEMORY`).
+    `SYSTEM_PROMPT`, `evidence_json`, the hash and the bookmarks are unchanged.
+  - Sent memory is stored in `meter_scores.memory_json`.
+  - User decisions: citing or leaning on a prior assessment **warns** (score saved, marked
+    for review); past records are citable, but a "raises" driver citing only memory refs
+    warns (history alone can't raise). Checks are in `guardrails.check_memory_claims`, and
+    run only when memory is sent.
+  - `--compare-memory`: 2 runs without and 2 with per meter, written to
+    `memory_comparisons` (never live). Comparison spend counts toward the daily cap.
+    First comparison: 2026-12-05, $0.21. Results are in the engineering notes and commit.
 
 **Scoring model and calls**
 - Default model: `claude-sonnet-5-5` (`SCORING_MODEL`), effort `medium`. Called via
@@ -235,6 +246,8 @@ python -m fragility_index.scheduler --rescore SECTOR        # re-judge after an 
 python -m fragility_index.agents.graph                      # print the scoring graph (Mermaid)
 python -m fragility_index.scheduler --memory SECTOR         # shadow retrieval results, logged
 python -m fragility_index.scheduler --memory-preview SECTOR # retrieval on recent items now (no writes)
+python -m fragility_index.scheduler --compare-memory        # paid: with vs without memory (not live)
+python -m fragility_index.scheduler --compare-report        # latest comparison table
 ```
 
 ## Layout
@@ -262,7 +275,7 @@ python -m fragility_index.scheduler --memory-preview SECTOR # retrieval on recen
 ## Current status (2026-12-04)
 
 - All 5 collectors, alerts, provisional flags, the memory index and 4 scorers run every
-  15 minutes via launchd. Scoring runs as a LangGraph graph. 323 tests pass, 3 live tests
+  15 minutes via launchd. Scoring runs as a LangGraph graph. 340 tests pass, 3 live tests
   skip.
 - Memory backfilled: 2,156 items (KEV 1,814, awards 235, ICS 30, flags 24, alerts 19,
   assessments 18, FAA episodes 16). Shadow retrieval is logging and not yet sent to Claude.
@@ -272,11 +285,12 @@ python -m fragility_index.scheduler --memory-preview SECTOR # retrieval on recen
   rescore (after the citation fix): no warnings at all.
 - Provisional flags so far: 9 operator drops and 4 reported zeros, most revised away.
   No national drops.
-- Latest commit: see `git log`. Engineering notes hold 20 entries.
+- Latest commit: see `git log`. Engineering notes hold 21 entries.
 
 **Next up / open items**
-- Review shadow retrieval results (`--memory SECTOR`, `--status`), then add memory to the
-  prompt in a separate change with a rescore. Follow the prior-assessment rule above.
+- Memory in the prompt is built and compared. Waiting on user approval to switch
+  `MEMORY_IN_PROMPT` on by default, re-run the live weather evals, and rescore all four
+  meters.
 - Dashboard (meters, change lines, flagged-not-scored, alerts, evidence).
 - Combined Fragility Index display (`agents/index.py` computes it).
 - Confirmation sources for provisional flags (outage trackers, Cloudflare Radar).

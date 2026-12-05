@@ -111,6 +111,33 @@ contracts point to stress. Routine procurement does not.
 """
 
 
+# Added to the system prompt when memory is sent (MEMORY_IN_PROMPT). Kept separate so
+# SYSTEM_PROMPT, and every score made without memory, stays exactly as before.
+MEMORY_GUIDE = """
+
+Memory (when present):
+- `memory_past_items`, inside the evidence, lists PAST records from the same public \
+sources, matched to the new items: the same CVE, the same product, the same vendor with \
+similar wording, the same airport, contract recipient or grid operator, or similar text. \
+Each says which new item it relates to, why it matched, and when it happened.
+- Use them for base rates and context: has this product been exploited before, did this \
+airport have similar delays, were this operator's past drops revised away? You may cite \
+their `memory:` refs.
+- They describe the past, not conditions now. History alone never raises the score: a \
+past record can make a current item more or less concerning, but current evidence must \
+carry any increase.
+- `<prior_assessments>`, after the evidence, are this system's own earlier judgments. \
+They are NOT evidence. Do not cite them, do not rely on them as support, and do not \
+repeat their conclusions without current evidence. Judge the evidence on its own.
+"""
+
+SYSTEM_PROMPT_WITH_MEMORY = SYSTEM_PROMPT + MEMORY_GUIDE
+
+MEMORY_PAST_NOTE = ("PAST records from the same public sources, matched to the new items. History for base "
+                    "rates and context, not current conditions: on their own they never raise the score.")
+PRIOR_ASSESSMENTS_NOTE = ("This system's own earlier judgments, shown for consistency only. They are NOT "
+                          "evidence: do not cite them or rely on them as support. Judge the evidence on its own.")
+
 RESCORE_NOTE = (
     "The scoring instructions have changed since the previous score. Judge this sector afresh "
     "from all the current evidence below under the current instructions. The previous score is "
@@ -119,8 +146,12 @@ RESCORE_NOTE = (
 
 
 def build_user_message(
-    sector: str, evidence: dict[str, Any], previous: dict[str, Any] | None, rescore: bool = False
+    sector: str, evidence: dict[str, Any], previous: dict[str, Any] | None, rescore: bool = False,
+    memory: dict[str, Any] | None = None,
 ) -> str:
+    """The user message. Without memory it is exactly what it always was. With memory,
+    past records go inside the evidence (citable `memory:` refs) and prior assessments go
+    in their own block after it, with no refs."""
     if previous:
         previous_text = (
             f"Previous score: {previous['score']} ({previous['level']}) at {previous['scored_at']}"
@@ -131,9 +162,17 @@ def build_user_message(
         previous_text = "Previous score: none (this is the first assessment)."
     if rescore:
         previous_text += f"\n{RESCORE_NOTE}"
+    memory = memory or {}
+    if memory.get("past_items"):
+        evidence = {**evidence, "memory_past_items": {"note": MEMORY_PAST_NOTE, "items": memory["past_items"]}}
+    prior = ""
+    if memory.get("prior_assessments"):
+        lines = "\n".join(f"- {p['date']}, about {p['related_to']}: {p['summary']}" for p in memory["prior_assessments"])
+        prior = f"<prior_assessments>\n{PRIOR_ASSESSMENTS_NOTE}\n{lines}\n</prior_assessments>\n\n"
     return (
         f"Sector: {sector.replace('_', ' ').upper()}\n"
         f"{previous_text}\n\n"
         f"<evidence>\n{json.dumps(evidence, indent=1, sort_keys=True)}\n</evidence>\n\n"
+        f"{prior}"
         "Assess this sector now."
     )

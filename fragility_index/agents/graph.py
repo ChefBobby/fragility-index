@@ -16,8 +16,10 @@ How it fits together, in plain words:
   tagger     snapshot, diff against the bookmark, labels (code rules, no model)
   decay      quiet-day decay or stop (code, $0)
   context    new items, previous score, baselines, other meters' state (code), and
-             memory: similar past items for each new item (SHADOW MODE: logged and
-             kept in state["memory"], never added to the evidence the model sees)
+             memory: similar past items for each new item. Always logged. Sent to
+             the model only with MEMORY_IN_PROMPT on: past records as citable
+             `memory:` refs, prior assessments in their own uncitable block. The
+             saved evidence (and its hash and the bookmark) never includes memory.
   analyst    the Claude call: cached prompt, server-side fallback, structured output
   guardrail  citation, wording and claim checks; code writes the change line
   save       store the score and its cost, log, move the bookmark
@@ -53,12 +55,12 @@ from fragility_index.agents.evidence import (
     diff,
     evidence_hash,
 )
-from fragility_index.agents.guardrails import check_claims
+from fragility_index.agents.guardrails import check_claims, check_memory_claims
 from fragility_index.agents.pricing import estimate_cost_usd
 from fragility_index.agents.prompts import build_user_message
 from fragility_index.agents.tagger import tag_items
 from fragility_index.collectors.base import CollectResult, SkipRun
-from fragility_index.memory.retrieve import shadow_retrieve
+from fragility_index.memory.retrieve import MemorySettings, memory_for_prompt, shadow_retrieve
 from fragility_index.storage.database import (
     get_state,
     latest_score,
@@ -96,7 +98,9 @@ class MeterState(TypedDict, total=False):
     previous: sqlite3.Row | None
     other_meters: dict[str, dict[str, Any]]  # collected, NOT sent to the model yet
     evidence: dict[str, Any]
-    memory: dict[str, Any] | None  # shadow retrieval summary; NOT sent to the model yet
+    memory: dict[str, Any] | None  # retrieval summary (always logged)
+    memory_on: bool  # MEMORY_IN_PROMPT: memory guide in the system prompt, memory in the message
+    memory_prompt: dict[str, Any] | None  # what the model is sent: past_items, prior_assessments
     # analyst
     response: Any
     assessment: MeterAssessment
@@ -148,19 +152,22 @@ def context(state: MeterState, runtime: Runtime[ScoringContext]) -> dict[str, An
         if row is not None:
             others[other] = {"score": row["score"], "level": row["level"], "scored_at": row["scored_at"]}
     previous = latest_score(conn, sector)
+    memory_on = MemorySettings.from_env().in_prompt
+    memory = _shadow_memory(state, runtime, evidence, previous, sent=memory_on)
+    memory_prompt = memory_for_prompt(memory["match_list"]) if memory_on and memory else None
     return {"previous": previous, "evidence": evidence, "other_meters": others,
-            "memory": _shadow_memory(state, runtime, evidence, previous)}
+            "memory": memory, "memory_on": memory_on, "memory_prompt": memory_prompt}
 
 
 def _shadow_memory(state: MeterState, runtime: Runtime[ScoringContext], evidence: dict[str, Any],
-                   previous: sqlite3.Row | None) -> dict[str, Any] | None:
+                   previous: sqlite3.Row | None, sent: bool = False) -> dict[str, Any] | None:
     """Memory in shadow mode: look up and log similar past items. Reads the evidence,
     never changes it. Optional: any failure is logged and scoring carries on."""
     try:
         all_new = [state["snapshot"].items[k] for k in state["changes"].added if k in state["snapshot"].items]
         return shadow_retrieve(runtime.context.conn, state["sector"], evidence, all_new,
                                previous["id"] if previous is not None else None,
-                               embedder=runtime.context.embedder, now=state["now"])
+                               embedder=runtime.context.embedder, now=state["now"], sent=sent)
     except Exception as exc:  # memory must never stop a score
         logging.getLogger("fragility_index.memory").warning(
             "memory_%s: shadow retrieval failed (%s: %s); scoring unaffected",
@@ -178,11 +185,12 @@ def analyst(state: MeterState, runtime: Runtime[ScoringContext]) -> dict[str, An
         response = client.beta.messages.parse(
             model=settings.model,
             max_tokens=scoring.MAX_TOKENS,
-            system=scoring.CACHED_SYSTEM,
+            system=scoring.CACHED_SYSTEM_WITH_MEMORY if state.get("memory_on") else scoring.CACHED_SYSTEM,
             messages=[{
                 "role": "user",
                 "content": build_user_message(sector, state["evidence"], dict(previous) if previous else None,
-                                              rescore=bool(state.get("rescore"))),
+                                              rescore=bool(state.get("rescore")),
+                                              memory=state.get("memory_prompt") if state.get("memory_on") else None),
             }],
             output_format=MeterAssessment,
             output_config={"effort": settings.effort},
@@ -209,9 +217,14 @@ def guardrail(state: MeterState, runtime: Runtime[ScoringContext]) -> dict[str, 
     """Check the answer in code. Warnings never block the score; they mark it for review."""
     assessment = state["assessment"]
     evidence = state["evidence"]
+    memory = state.get("memory_prompt") if state.get("memory_on") else None
+    if memory and memory.get("past_items"):  # past records are citable too
+        evidence = {**evidence, "memory_past_items": {"items": memory["past_items"]}}
     previous_score = state["previous"]["score"] if state["previous"] else None
     warnings = check_assessment(assessment, collect_refs(evidence), previous_score)
     warnings += check_claims(assessment, evidence)
+    if state.get("memory_on"):
+        warnings += check_memory_claims(assessment)
     return {
         "warnings": warnings,
         "change_text": change_line(assessment.score, previous_score),
@@ -258,6 +271,8 @@ def save(state: MeterState, runtime: Runtime[ScoringContext]) -> dict[str, Any]:
         "data_gaps_json": json.dumps(assessment.data_gaps),
         "warnings_json": json.dumps(warnings),
         "evidence_json": json.dumps(evidence, sort_keys=True),
+        "memory_json": json.dumps(state["memory_prompt"], sort_keys=True)
+        if state.get("memory_on") and state.get("memory_prompt") else None,
         "evidence_hash": evidence_hash(evidence),
         "model": served_model,
         "input_tokens": input_tokens,

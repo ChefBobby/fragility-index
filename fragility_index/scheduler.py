@@ -8,6 +8,8 @@ Usage:
     python -m fragility_index.scheduler --rescore transportation   # re-judge a meter
     python -m fragility_index.scheduler --memory cyber          # what shadow retrieval logged
     python -m fragility_index.scheduler --memory-preview cyber  # try retrieval now (writes nothing)
+    python -m fragility_index.scheduler --compare-memory        # paid: scores with vs without memory
+    python -m fragility_index.scheduler --compare-report        # show the latest comparison again
 """
 
 from __future__ import annotations
@@ -283,6 +285,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--memory", metavar="SECTOR", help="show what shadow retrieval logged for a meter")
     parser.add_argument("--memory-preview", metavar="SECTOR",
                         help="try retrieval now on a meter's recent items (writes nothing)")
+    parser.add_argument("--compare-memory", nargs="*", metavar="SECTOR",
+                        help="paid: score meters twice without and twice with memory (no live scores change)")
+    parser.add_argument("--compare-report", action="store_true", help="show the latest memory comparison")
     args = parser.parse_args(argv)
 
     conn = connect()
@@ -301,6 +306,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.memory_preview:
             print_memory_preview(conn, args.memory_preview)
             return 0
+        if args.compare_report:
+            from fragility_index.agents.compare import comparison_lines
+
+            print("\n".join(comparison_lines(conn)))
+            return 0
 
         setup_logging()
         with single_instance() as got_lock:
@@ -308,6 +318,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                 log.warning("Previous scheduler run still in progress; skipping this one")
                 return 0
             mark_interrupted_runs(conn)
+            if args.compare_memory is not None:
+                from fragility_index.agents.compare import compare_memory, comparison_lines
+                from fragility_index.agents.evidence import SECTORS
+
+                sectors = args.compare_memory or SECTORS
+                unknown = [x for x in sectors if x not in SECTORS]
+                if unknown:
+                    parser.error(f"unknown sector(s) {unknown}; choose from {SECTORS}")
+                try:
+                    batch = compare_memory(conn, sectors)
+                except SkipRun as reason:
+                    log.warning("compare-memory stopped: %s", reason)
+                    print(f"Stopped: {reason}")
+                    batch = None
+                print("\n".join(comparison_lines(conn, batch)))
+                return 0
             if args.rescore:
                 from fragility_index.agents.evidence import SECTORS
                 from fragility_index.agents.scoring import make_rescorer

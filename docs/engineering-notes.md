@@ -521,3 +521,25 @@ product that is only the vendor's name ("UnrealIRCd" by UnrealIRCd) keeps it.
 CISA doesn't, so normalization has to absorb that.
 
 *Fix: the commit that adds `product_name` in `memory/documents.py`.*
+
+---
+
+## 2026-12-05 · The memory preview judged a different day from the scorer
+
+**What went wrong.** `--memory-preview` picked "recent items" by the Mac's local date,
+while the scorers use the UTC date. Every evening (US Central), from 6 pm local, UTC
+is already the next day, so the two disagree. The preview then showed a 7-day window
+starting one day earlier than a real rescore would use. On Dec 4 at 11:55 pm local,
+the preview listed 10 cyber items with 11 matches. A rescore at the same moment saw 7
+items with 3 matches, because the Drupal and GeoServer entries had already aged out
+of its window.
+
+**How we found it.** The with/without-memory comparison sent cyber 3 memory items,
+not the 11 the preview had shown an hour earlier, and we traced the difference.
+
+**The fix.** The preview uses the UTC date, like the scorers.
+
+**Why it matters.** A preview is only useful if it shows exactly what the real run
+will do. Use one clock everywhere: UTC.
+
+*Fix: the commit that adds memory to the prompt (`MEMORY_IN_PROMPT`).*

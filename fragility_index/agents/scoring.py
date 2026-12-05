@@ -31,7 +31,7 @@ from typing import Any
 
 from fragility_index.agents.assessment import change_line, level_for
 from fragility_index.agents.evidence import SECTORS, Snapshot
-from fragility_index.agents.prompts import SYSTEM_PROMPT
+from fragility_index.agents.prompts import SYSTEM_PROMPT, SYSTEM_PROMPT_WITH_MEMORY
 from fragility_index.collectors.base import CollectResult, Collector
 from fragility_index.config import get_float_setting, get_setting
 from fragility_index.storage.database import save_score
@@ -47,6 +47,10 @@ CHECK_EVERY = timedelta(minutes=15)  # a free check; the model is only called on
 # The fixed instructions, marked for caching. A cached prefix is reused by any call
 # that starts within 5 minutes of the last one (meters scored in the same tick).
 CACHED_SYSTEM = [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}]
+# With memory in the prompt (MEMORY_IN_PROMPT): the same prefix plus the memory guide.
+CACHED_SYSTEM_WITH_MEMORY = [
+    {"type": "text", "text": SYSTEM_PROMPT_WITH_MEMORY, "cache_control": {"type": "ephemeral"}}
+]
 
 
 @dataclass(frozen=True)

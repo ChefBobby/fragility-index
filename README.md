@@ -253,6 +253,26 @@ tables and the log file) but **not sent to Claude**. A test proves the request t
 the model is unchanged. They'll be added to the prompt in a separate change, with a
 rescore, once the logged results have been reviewed.
 
+**Memory in the prompt** (`MEMORY_IN_PROMPT=1`; off until the comparison below is
+approved). The model gets two blocks:
+- **Past records**, inside the evidence as `memory_past_items`. Each has a citable
+  `memory:` ref, the new item it relates to, why it matched, and when. History can
+  make a current item more or less concerning, but it **never raises the score on
+  its own**: a "raises" driver citing only memory refs gets a warning.
+- **Prior assessments**, in their own `<prior_assessments>` block *after* the evidence,
+  labeled as this system's own earlier judgments, not evidence. They carry no refs.
+  Citing one, or leaning on one in words ("as previously assessed"), gets a warning
+  and marks the score for review.
+
+The system prompt gains a short memory section, so scores with memory use a second
+cached prompt. The saved `evidence_json`, its hash and the bookmarks never include
+memory. What was sent is stored in `meter_scores.memory_json`.
+
+**Comparison** (paid, by hand): `--compare-memory` scores each meter twice without
+memory and twice with it, on identical evidence. It writes to `memory_comparisons`
+only, never to the live meters, and counts toward the daily budget.
+`--compare-report` shows the latest one again.
+
 **The embedding model** is local: fastembed with `BAAI/bge-small-en-v1.5` (ONNX, no
 PyTorch, no API key, $0).
 - **Model files:** a 64 MB download on first use, stored in `data/models`.
@@ -274,6 +294,7 @@ python -m fragility_index.scheduler --only memory_index     # index now
 | Setting | Default | Meaning |
 |---------|---------|---------|
 | `MEMORY_ENABLED` | `1` | `0` turns shadow retrieval off |
+| `MEMORY_IN_PROMPT` | `0` | `1` sends memory to the model (shadow mode otherwise) |
 | `MEMORY_PER_ITEM` | `3` | matches per new item |
 | `MEMORY_PER_RUN` | `12` | matches per scoring run |
 | `MEMORY_SNIPPET_CHARS` | `240` | snippet length |

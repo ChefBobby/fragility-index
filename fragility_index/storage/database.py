@@ -276,6 +276,33 @@ CREATE TABLE IF NOT EXISTS retrieval_log (
     snippet           TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_retrieval_log_run ON retrieval_log (retrieval_id);
+
+-- With/without-memory comparison runs (scheduler --compare-memory). Never live scores:
+-- nothing here moves a meter or its bookmark. Costs count toward the daily budget.
+CREATE TABLE IF NOT EXISTS memory_comparisons (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch              TEXT NOT NULL,     -- one comparison run, UTC start time
+    sector             TEXT NOT NULL,
+    variant            TEXT NOT NULL,     -- without | with
+    run                INTEGER NOT NULL,  -- 1, 2, ...
+    scored_at          TEXT NOT NULL,
+    score              INTEGER NOT NULL,
+    level              TEXT NOT NULL,
+    confidence         TEXT NOT NULL,
+    headline           TEXT NOT NULL,
+    explanation        TEXT NOT NULL,
+    drivers_json       TEXT NOT NULL,
+    warnings_json      TEXT NOT NULL,
+    memory_json        TEXT,              -- what memory was sent (with only)
+    memory_refs_cited  INTEGER NOT NULL,
+    model              TEXT NOT NULL,
+    input_tokens       INTEGER,
+    output_tokens      INTEGER,
+    cache_read_tokens  INTEGER,
+    cache_write_tokens INTEGER,
+    cost_usd           REAL
+);
+CREATE INDEX IF NOT EXISTS idx_comparisons_batch ON memory_comparisons (batch);
 """
 
 
@@ -307,6 +334,7 @@ MIGRATIONS = [
     ("meter_scores", "cache_read_tokens", "INTEGER"),
     ("meter_scores", "cache_write_tokens", "INTEGER"),
     ("meter_scores", "change_text", "TEXT"),
+    ("meter_scores", "memory_json", "TEXT"),  # memory sent with the call (NULL = none)
 ]
 
 
@@ -483,11 +511,12 @@ def latest_score(conn: sqlite3.Connection, sector: str) -> sqlite3.Row | None:
 
 
 def spend_today_usd(conn: sqlite3.Connection) -> float:
-    """Estimated scoring spend so far today (UTC day)."""
+    """Estimated model spend so far today (UTC day): live scores plus comparison runs."""
     today = datetime.now(timezone.utc).date().isoformat()
     row = conn.execute(
-        "SELECT COALESCE(SUM(cost_usd), 0) FROM meter_scores WHERE substr(scored_at, 1, 10) = ?",
-        (today,),
+        "SELECT (SELECT COALESCE(SUM(cost_usd), 0) FROM meter_scores WHERE substr(scored_at, 1, 10) = ?)"
+        " + (SELECT COALESCE(SUM(cost_usd), 0) FROM memory_comparisons WHERE substr(scored_at, 1, 10) = ?)",
+        (today, today),
     ).fetchone()
     return float(row[0])
 

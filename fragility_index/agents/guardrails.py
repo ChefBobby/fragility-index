@@ -14,6 +14,13 @@ exists, flagged scores go there):
    - "Coordinated / orchestrated / same actor / part of one operation" always warns
      for now: none of our sources can show intent.
 
+3. With memory in the prompt (check_memory_claims):
+   - Citing a prior assessment. They are shown without refs and labeled "not
+     evidence"; a ref like `assessment:17` means the model tried to cite one anyway.
+   - Relying on one in words ("as previously assessed", "consistent with our earlier
+     judgment").
+   - Raising the score on history alone: a "raises" driver citing only `memory:` refs.
+
 Negations are not claims: "not yet confirmed", "unconfirmed", "no sign of
 coordination", "not linked". Cause wording isn't either: "delays linked to storms".
 """
@@ -171,4 +178,40 @@ def check_claims(assessment: MeterAssessment, evidence: dict[str, Any]) -> list[
         )
     if coordinated:
         warnings.append(f"calls events coordinated, which no source can show: {', '.join(coordinated)}")
+    return warnings
+
+
+# --- Memory (only checked when memory was sent) -----------------------------------------
+
+_PRIOR_REF = re.compile(r"(?:^|:)assessment:\d+$")
+_PRIOR_RELIANCE = re.compile(
+    r"\bas\s+(?:previously|earlier|before)\s+(?:assessed|judged|concluded|noted|scored)\b"
+    r"|\b(?:consistent|in\s+line|agrees?)\s+with\s+(?:our|the|this\s+system's)\s+"
+    r"(?:earlier|previous|prior|past)\s+(?:assessments?|judg(?:e)?ments?|views?|conclusions?)\b"
+    r"|\b(?:past|earlier|prior|previous)\s+(?:judg(?:e)?ments?|conclusions?)\b"
+    r"|\bwe\s+(?:previously|earlier)\s+(?:assessed|judged|concluded|found)\b",
+    re.I,
+)
+MEMORY_PREFIX = "memory:"
+
+
+def check_memory_claims(assessment: MeterAssessment) -> list[str]:
+    """Warnings when the answer leans on prior assessments or on history alone.
+    Warnings only: the score is saved and marked for review."""
+    cited = [r for d in assessment.drivers for r in d.evidence_refs if _PRIOR_REF.search(r)]
+    texts = {"headline": assessment.headline, "explanation": assessment.explanation}
+    texts.update({f"driver {i + 1}": d.finding for i, d in enumerate(assessment.drivers)})
+    texts.update({f"data gap {i + 1}": g for i, g in enumerate(assessment.data_gaps)})
+    relied = [name for name, text in texts.items() if _claims(_PRIOR_RELIANCE, text)]
+    history_only = [
+        f"driver {i + 1}" for i, d in enumerate(assessment.drivers)
+        if d.effect == "raises" and d.evidence_refs and all(r.startswith(MEMORY_PREFIX) for r in d.evidence_refs)
+    ]
+    warnings = []
+    if cited:
+        warnings.append(f"cites a prior assessment, which is not evidence: {', '.join(cited)}")
+    if relied:
+        warnings.append(f"relies on a prior assessment in its wording: {', '.join(relied)}")
+    if history_only:
+        warnings.append(f"raises the score on history alone (only memory refs): {', '.join(history_only)}")
     return warnings
